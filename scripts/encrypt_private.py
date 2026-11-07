@@ -24,6 +24,7 @@ Usage:  python3 encrypt_private.py [--pw-env BOOKSHELF_ADMIN_PW]
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -115,8 +116,13 @@ def main():
     with open(args.src, "r", encoding="utf-8") as f:
         plain = f.read()
 
-    salt = os.urandom(SALT_LEN)
-    iv = os.urandom(IV_LEN)
+    # Deterministic salt/IV: identical plaintext -> identical artifact, so the
+    # S3 sync can skip unchanged uploads instead of storing a new object version
+    # on every run. Distinct plaintext -> distinct 96-bit IV (GCM-safe); the
+    # browser reads salt and IV from the artifact, so decryption is unchanged.
+    digest = hashlib.sha256(plain.encode("utf-8")).digest()
+    salt = hashlib.sha256(b"bookshelf:salt:" + digest).digest()[:SALT_LEN]
+    iv = hashlib.sha256(b"bookshelf:iv:" + digest).digest()[:IV_LEN]
     key = derive_key(password, salt)
 
     # AESGCM.encrypt returns iv||ciphertext||tag on some configs — actually the

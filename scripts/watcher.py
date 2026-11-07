@@ -417,13 +417,25 @@ def generate_books_json(books, output_file, private_output_file):
             indent=2,
         )
 
+    # Keep the previous "updated" timestamp when the payload is unchanged, so a
+    # no-op run doesn't rewrite the dataset (and force a new encrypted artifact
+    # upload) every cycle.
+    updated = datetime.now().isoformat()
+    try:
+        with open(private_output_file, "r", encoding="utf-8") as f:
+            _prev = json.load(f)
+        if _prev.get("books") == books and _prev.get("count") == len(books):
+            updated = _prev.get("updated") or updated
+    except (OSError, ValueError):
+        pass
+
     os.makedirs(os.path.dirname(private_output_file), exist_ok=True)
     with open(private_output_file, "w", encoding="utf-8") as f:
         json.dump(
             {
                 "books": books,
                 "count": len(books),
-                "updated": datetime.now().isoformat(),
+                "updated": updated,
             },
             f,
             ensure_ascii=False,
