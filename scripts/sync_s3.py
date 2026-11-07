@@ -60,6 +60,9 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+import hashlib
+import json
+
 log = logging.getLogger("sync_s3")
 
 
@@ -129,6 +132,51 @@ def is_in_minio_data_dir(local_path):
         return False
 
 
+SKIPPED_UNCHANGED = 0
+
+
+VOLATILE_JSON_FIELDS = ("updated", "generated", "generated_at", "built", "built_at")
+
+
+def remote_unchanged(s3, local_path, s3_key):
+    """True if the remote object already holds this exact content.
+
+    Prevents a re-PUT of every file on every run: tb1 has versioning enabled,
+    so blind re-uploads piled up tens of thousands of identical versions and
+    grew the Books prefix to ~1.4 GiB for 3.4 MiB of live content.
+    JSON files are compared after dropping volatile timestamp fields, so a
+    books.json differing only in its "updated" stamp is not re-uploaded.
+    Any error returns False (caller falls through to a normal upload).
+    """
+    try:
+        head = s3.head_object(Bucket=S3_BUCKET, Key=s3_key)
+    except Exception:
+        return False
+    try:
+        if head.get("ContentLength") != os.path.getsize(local_path):
+            return False
+        if s3_key.lower().endswith(".json"):
+            remote = json.loads(
+                s3.get_object(Bucket=S3_BUCKET, Key=s3_key)["Body"].read().decode("utf-8")
+            )
+            local = json.loads(open(local_path, encoding="utf-8").read())
+            if isinstance(remote, dict) and isinstance(local, dict):
+                for k in VOLATILE_JSON_FIELDS:
+                    remote.pop(k, None)
+                    local.pop(k, None)
+            return remote == local
+        etag = str(head.get("ETag", "")).strip('"')
+        if not etag or "-" in etag:
+            return False
+        h = hashlib.md5()
+        with open(local_path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest() == etag
+    except Exception:
+        return False
+
+
 def upload_file(s3, local_path, s3_key, dry_run=False):
     """Upload a single file to S3.
 
@@ -158,6 +206,13 @@ def upload_file(s3, local_path, s3_key, dry_run=False):
         content_type = "application/javascript"
     elif s3_key.endswith(".css"):
         content_type = "text/css"
+
+    # Skip when S3 already holds identical content (avoids version bloat)
+    if not dry_run and remote_unchanged(s3, local_path, s3_key):
+        global SKIPPED_UNCHANGED
+        SKIPPED_UNCHANGED += 1
+        log.info("Unchanged %s", s3_key)
+        return True
 
     # If source is inside MinIO data dir, copy to /tmp first
     # (MinIO blocks S3 writes to keys that have a physical file in its data dir)
@@ -331,7 +386,8 @@ def sync_to_s3(local_base, dry_run=False):
                     log.error("Connection lost during stale cleanup: %s", e)
                     errors += 1
 
-    print(f"\n  Uploaded: {uploaded}, Errors: {errors}")
+    print(f"\n  Uploaded: {uploaded - SKIPPED_UNCHANGED}, "
+          f"Unchanged: {SKIPPED_UNCHANGED}, Errors: {errors}")
     if not dry_run and existing_keys:
         print(f"  Stale deleted: {len(existing_keys - uploaded_keys)}")
     return errors == 0
