@@ -94,9 +94,12 @@ def main():
     parser.add_argument("--pw-file", default=None, help="File containing the password")
     args = parser.parse_args()
 
-    # Password: explicit file > env var > running api_server's environ.
-    # Avoid argv (visible in `ps`). The /proc fallback keeps the cron watcher
-    # self-sufficient: the api_server (same user) already holds BOOKSHELF_ADMIN_PW.
+    # Password: explicit file > env var > running api_server's environ >
+    # local credential file. Avoid argv (visible in `ps`). The /proc fallback
+    # keeps the cron watcher self-sufficient when the api_server runs; the
+    # credential file (~/.hermes/credentials/books_admin_pw, 0600, outside git)
+    # covers the case where it doesn't — otherwise a vault change during a
+    # cron run leaves the deployed .enc artifact stale.
     password = None
     if args.pw_file and os.path.isfile(args.pw_file):
         with open(args.pw_file, "r", encoding="utf-8") as f:
@@ -105,6 +108,11 @@ def main():
         password = os.environ.get(args.pw_env, "").strip()
     if not password:
         password = _pw_from_api_server()
+    if not password:
+        local_pw = os.path.expanduser("~/.hermes/credentials/books_admin_pw")
+        if os.path.isfile(local_pw):
+            with open(local_pw, "r", encoding="utf-8") as f:
+                password = f.read().strip()
     if not password:
         sys.exit(
             f"ERROR: no password. Set ${args.pw_env} or pass --pw-file <file>"
