@@ -3285,6 +3285,7 @@
     let viewHeight = window.innerHeight;
     let detailViewOffsetX = 0;
     let currentViewOffsetX = 0;
+    let currentViewOffsetY = 0;
     let detailSafeWidth = viewWidth * 0.6;
     let themeInitialized = false;
     let themeMoving = false;
@@ -3393,6 +3394,11 @@
     // book state (spread 0). Desktop renders one page per spread (left stays
     // blank), exactly like mobile.
     const SPREAD_COUNT = PAGINATED_LEAF_COUNT + 1;
+    // Reading-mode framing: the single page sits in the lower-right of the
+    // screen (mobile places it the same way). The camera zooms to the size of
+    // that quadrant and pans so the page fills it.
+    const READING_QUADRANT_SCALE = 0.64;
+    const READING_ZOOM = 1 / READING_QUADRANT_SCALE;
     const FLEXIBLE_PAGE_SEGMENTS = 18;
     const FLEXIBLE_PAGE_VERTICAL_SEGMENTS = 8;
     const PAGE_TURN_COMMIT_PROGRESS = 0.18;
@@ -5769,8 +5775,43 @@
       return clamp(scaleForSafeWidth, 0.9, 1.32);
     }
 
+    // Reading-mode camera: closer to the book so the closed detail pose, the
+    // open spread and the single page are all comfortably framed.
+    function getReadingCameraPose() {
+      const view = inspectCameraPosition.clone().sub(inspectCameraTarget);
+      return {
+        position: inspectPosition.clone().add(view.multiplyScalar(READING_ZOOM)),
+        target: inspectPosition.clone()
+      };
+    }
+
     function applyDetailViewOffset() {
-      if (Math.abs(currentViewOffsetX) < 0.5) {
+      const reading = mode === "detail" && readingOpen && viewWidth >= 880;
+      if (reading) {
+        // Shift the rendered window by half a quadrant so the page that sits
+        // in the lower-right quadrant of the screen lands in the middle.
+        // Offset only: OrbitControls owns the camera pose.
+        const nextX = viewWidth * 0.5;
+        const nextY = viewHeight * 0.5;
+        if (
+          Math.abs(currentViewOffsetX - nextX) < 0.5
+          && Math.abs(currentViewOffsetY - nextY) < 0.5
+        ) {
+          return;
+        }
+        currentViewOffsetX = nextX;
+        currentViewOffsetY = nextY;
+        camera.setViewOffset(
+          viewWidth,
+          viewHeight,
+          nextX,
+          nextY,
+          viewWidth,
+          viewHeight
+        );
+        return;
+      }
+      if (Math.abs(currentViewOffsetX) < 0.5 && Math.abs(currentViewOffsetY) < 0.5) {
         camera.clearViewOffset();
         return;
       }
@@ -5778,7 +5819,7 @@
         viewWidth,
         viewHeight,
         currentViewOffsetX,
-        0,
+        currentViewOffsetY,
         viewWidth,
         viewHeight
       );
@@ -6225,6 +6266,12 @@
       readingOpen = true;
       currentSpread = FIRST_READING_SPREAD;
       audio.playCue("open");
+      // Frame the page: pull the camera closer to the open book.
+      const pose = getReadingCameraPose();
+      camera.position.copy(pose.position);
+      controls.target.copy(pose.target);
+      controls.update();
+      applyDetailViewOffset();
       updatePageControls(false);
       pointerDirty = true;
       if (activeBook) {
@@ -6239,6 +6286,11 @@
       readingOpen = false;
       currentSpread = 0;
       audio.playCue("close");
+      // Back to the closed-book framing.
+      camera.position.copy(inspectCameraPosition);
+      controls.target.copy(inspectCameraTarget);
+      controls.update();
+      applyDetailViewOffset();
       updatePageControls(false);
       pointerDirty = true;
       if (activeBook) {
@@ -7939,6 +7991,29 @@
       resetButton.addEventListener("click", resetInspectionView);
       permalinkButton.addEventListener("click", copyPermalink);
 
+      window.__dbg = () => ({
+        mode, readingOpen, currentSpread, transitionTime,
+        camFov: camera.fov, rendererSize: [renderer.domElement.width, renderer.domElement.height],
+        bookPos: activeBook ? activeBook.root.position.toArray().map(n=>+n.toFixed(3)) : null,
+        bookScale: activeBook ? +activeBook.root.scale.x.toFixed(3) : null,
+        inspectPos: inspectPosition.toArray().map(n=>+n.toFixed(3)),
+        inspectCam: inspectCameraPosition.toArray().map(n=>+n.toFixed(3)),
+        cam: [camera.position.x, camera.position.y, camera.position.z].map(n=>+n.toFixed(3)),
+        tgt: [controls.target.x, controls.target.y, controls.target.z].map(n=>+n.toFixed(3)),
+        zoom: camera.zoom, fov: camera.fov, w: innerWidth, h: innerHeight,
+        bookBase: activeBook ? {...activeBook.base} : null,
+        pages: activeBook ? activeBook.pagePivots.map(p => {
+          const g = p.children[0];
+          const box = new THREE.Box3().setFromObject(g);
+          const pts = [];
+          for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+            const v = new THREE.Vector3(x,y,z).project(camera);
+            pts.push([Math.round((v.x*0.5+0.5)*innerWidth), Math.round((-v.y*0.5+0.5)*innerHeight)]);
+          }
+          const xs = pts.map(q=>q[0]), ys = pts.map(q=>q[1]);
+          return { rotY:+p.rotation.y.toFixed(2), x:[Math.min(...xs),Math.max(...xs)], y:[Math.min(...ys),Math.max(...ys)] };
+        }) : null
+      });
       renderer.render(scene, camera);
       loading.hidden = true;
       experience.classList.add("webgl-ready");
@@ -7963,9 +8038,10 @@
 
     initialize()
       .then(() => { initialized = true; clearTimeout(loadingTimeout); })
-      .catch(() => {
+      .catch((err) => {
         initialized = true;
         clearTimeout(loadingTimeout);
+        if (!window.__initerr) window.__initerr = String(err && err.stack || err);
         showFallback("The interactive shelf could not be prepared. The complete static catalog remains available.");
       });
 
