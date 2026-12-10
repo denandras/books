@@ -3393,11 +3393,9 @@
     // book state (spread 0). Desktop renders one page per spread (left stays
     // blank), exactly like mobile.
     const SPREAD_COUNT = PAGINATED_LEAF_COUNT + 1;
-    // Reading-mode framing: the single page sits in the lower-right of the
-    // screen (mobile places it the same way). The camera zooms to the size of
-    // that quadrant and pans so the page fills it.
-    const READING_QUADRANT_SCALE = 0.64;
-    const READING_ZOOM = 1 / READING_QUADRANT_SCALE;
+    // Reading mode fills the screen with the one page being read: the page
+    // takes this share of the viewport height, the rest is margin.
+    const READING_PAGE_FILL = 0.84;
     const FLEXIBLE_PAGE_SEGMENTS = 18;
     const FLEXIBLE_PAGE_VERTICAL_SEGMENTS = 8;
     const PAGE_TURN_COMMIT_PROGRESS = 0.18;
@@ -3406,11 +3404,11 @@
     const DETAIL_TRANSITION_DURATION = 0.92;
     const SHELF_TRANSITION_DURATION = 0.92;
     // Spread = how many sheets are turned. Spread 0 is the open book on its
-    // title page (nothing turned), spread k shows page 2k-1 on the left and
-    // page 2k on the right. Because each desktop sheet carries one page,
-    // the last real page lands on the last spread.
+    // title page; spread k has k sheets turned and shows page k+1 on the
+    // right, with the turned sheet's blank back on the left. One page per
+    // spread, so the last page is the last spread.
     const FIRST_READING_SPREAD = 0;
-    const LAST_READING_SPREAD = PAGINATED_LEAF_COUNT;
+    const LAST_READING_SPREAD = PAGINATED_LEAF_COUNT - 1;
     let openingViewOffsetX = 0;
     let closingViewOffsetX = 0;
 
@@ -3939,14 +3937,9 @@
     const CONTENT_MAX_WIDTH = 512 - CONTENT_MARGIN_X * 2 - 10;
     const CONTENT_TOP = 132;
     const CONTENT_BOTTOM = 690;
-    // Desktop single-page reading split (512x768 interior canvas): the page
-    // the reader sees is the RIGHT half of the open spread; the left half is
-    // the mirror-image back of the sheet and stays blank apart from the
-    // paper texture. Values are measured against the sheet edge: 54px sheet
-    // edge + 6px gutter → 60, then the same 54px text margin → 114.
-    const READER_LEFT_PAGE_X = 60;
-    const READER_PAGE_WIDTH = 452;
-    const READING_TEXT_WIDTH = READER_PAGE_WIDTH - 54 * 2 + 10;
+    // Desktop reading shows ONE page per spread (like mobile). Each sheet of
+    // paper is one page, so a sheet's texture is that page in full — no
+    // half-width split — and the camera simply frames the right-hand sheet.
     const INTERIOR_PAGE_COUNT = 4;
 
     function extractContentBlocks(html) {
@@ -4039,35 +4032,11 @@
       return lines;
     }
 
-    // Desktop reading view shows ONE page per spread (like mobile), so a page
-    // is only as wide as half the book. The canvas still covers the whole
-    // open spread on desktop; content is drawn into the right half only.
-    // Page geometry constants (CONTENT_TOP / CONTENT_BOTTOM / margins) are
-    // shared with the desktop canvas coordinates, so this stays in one place.
-    function isSinglePageReading() {
-      return viewWidth >= 820;
-    }
-
-    // Horizontal position (canvas px) where the single rendered page starts.
-    function getReadingPageLayout() {
-      if (isSinglePageReading()) {
-        return {
-          left: READER_LEFT_PAGE_X,
-          width: READER_PAGE_WIDTH,
-          margin: CONTENT_MARGIN_X - READER_LEFT_PAGE_X
-        };
-      }
-      return { left: 0, width: 512, margin: CONTENT_MARGIN_X };
-    }
-
     function measureContentBlock(ctx, block) {
       ctx.font = getContentBlockFont(block.type);
       ctx.letterSpacing = "0px";
       const indent = getContentBlockIndent(block.type);
-      const textWidth = isSinglePageReading()
-        ? READING_TEXT_WIDTH
-        : CONTENT_MAX_WIDTH;
-      const lines = wrapTextToWidth(ctx, block.text, textWidth - indent);
+      const lines = wrapTextToWidth(ctx, block.text, CONTENT_MAX_WIDTH - indent);
       const lineHeight = getContentBlockLineHeight(block.type);
       const spaceBefore = block.type === "heading-sm" || block.type === "heading-lg"
         ? 16
@@ -4164,17 +4133,14 @@
 
       if (page.length) pages.push(page);
 
-      // Blank back pages so long content still ends on a right-hand page.
-      // Desktop renders one page per sheet: page 1 = sheet 1 front,
-      // page 2 = sheet 1 back, and so on, so every content page must be
-      // followed by a blank back page (otherwise page 3 would appear on the
-      // turned sheet's back and read as if a page had been skipped).
-      if (isSinglePageReading()) {
-        const splitPages = [];
-        pages.forEach((contentPage) => {
-          splitPages.push(contentPage, []);
-        });
-        return splitPages;
+      // Desktop renders one page per sheet and every page sits on the right,
+      // so there are exactly INTERIOR_PAGE_COUNT - 1 content pages (the
+      // title page is the first). Anything past that is unreachable.
+      const single = viewWidth >= 820;
+      if (single) {
+        const contentPages = pages.slice(0, INTERIOR_PAGE_COUNT - 1);
+        while (contentPages.length < INTERIOR_PAGE_COUNT - 1) contentPages.push([]);
+        return contentPages;
       }
 
       // Pad to 7 content pages so the reading layout stays stable even for
@@ -4188,19 +4154,18 @@
       ctx.fillStyle = ink;
       ctx.strokeStyle = ink;
       let y = CONTENT_TOP;
-      const layout = getReadingPageLayout();
 
       // Safety net: clip to content area so nothing ever draws past the
       // page boundary even if a measurement drifts.
       ctx.save();
       ctx.beginPath();
-      ctx.rect(layout.left, CONTENT_TOP, layout.width, CONTENT_BOTTOM - CONTENT_TOP);
+      ctx.rect(0, CONTENT_TOP, 512, CONTENT_BOTTOM - CONTENT_TOP);
       ctx.clip();
 
       blocks.forEach((block) => {
         const indent = getContentBlockIndent(block.type);
         const lineHeight = block.lineHeight;
-        const textX = layout.margin + indent;
+        const textX = CONTENT_MARGIN_X + indent;
 
         ctx.font = getContentBlockFont(block.type);
         ctx.letterSpacing = "0px";
@@ -4220,9 +4185,9 @@
             ctx.globalAlpha = 0.55;
             ctx.lineWidth = 3;
             ctx.beginPath();
-            ctx.moveTo(layout.margin + 2, y - lineHeight * 0.5);
+            ctx.moveTo(CONTENT_MARGIN_X + 2, y - lineHeight * 0.5);
             ctx.lineTo(
-              layout.margin + 2,
+              CONTENT_MARGIN_X + 2,
               y + block.lines.length * lineHeight - lineHeight * 0.5
             );
             ctx.stroke();
@@ -4244,7 +4209,7 @@
             ctx.fillStyle = accent;
             ctx.globalAlpha = 0.8;
             ctx.beginPath();
-            ctx.arc(layout.margin + 4, lineY - 4, 1.8, 0, Math.PI * 2);
+            ctx.arc(CONTENT_MARGIN_X + 4, lineY - 4, 1.8, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
             ctx.fillStyle = ink;
@@ -4259,7 +4224,6 @@
     }
 
     function drawTitlePage(ctx, book, ink, accent) {
-      const layout = getReadingPageLayout();
       ctx.fillStyle = ink;
       ctx.strokeStyle = ink;
 
@@ -4270,15 +4234,7 @@
       ctx.letterSpacing = "0px";
       const titleLineHeight = Math.round(titleFont * 1.12);
       const maxTitleLines = titleLen > 40 ? 4 : titleLen > 25 ? 3 : 2;
-      drawWrappedCanvasText(
-        ctx,
-        book.title,
-        layout.margin,
-        246,
-        READING_TEXT_WIDTH,
-        titleLineHeight,
-        maxTitleLines
-      );
+      drawWrappedCanvasText(ctx, book.title, 52, 246, 24, titleLineHeight, maxTitleLines);
 
       // Position author below the title, adapt to title height
       const titleEndY = 246 + titleLineHeight * maxTitleLines;
@@ -4286,12 +4242,12 @@
       ctx.globalAlpha = 0.62;
       ctx.fillStyle = accent;
       ctx.font = '400 20px "Iowan Old Style", Baskerville, Georgia, serif';
-      ctx.fillText(book.author || "", layout.margin, authorY);
+      ctx.fillText(book.author || "", 54, authorY);
 
       ctx.fillStyle = ink;
       ctx.font = '500 10px Inter, "Helvetica Neue", Arial, sans-serif';
       ctx.letterSpacing = "1.6px";
-      ctx.fillText(`${book.roman}  ·  BOOKSHELF`, layout.margin, 500);
+      ctx.fillText(`${book.roman}  ·  BOOKSHELF`, 54, 500);
       ctx.globalAlpha = 1;
     }
 
@@ -4301,7 +4257,6 @@
       // view only shows PAGINATED_LEAF_COUNT=4 leaves anyway, so pages 5-8
       // are never visible. This cuts ~72 MB of texture memory (12 books).
       const pageCount = INTERIOR_PAGE_COUNT;
-      const pageLayout = getReadingPageLayout();
       const inkColor = new THREE.Color(book.color).lerp(new THREE.Color(0x211b16), 0.62);
       // Enforce sufficient contrast against the cream paper (#e8e1d3). If the
       // computed ink still reads too light, darken it further.
@@ -4336,16 +4291,11 @@
         ctx.globalAlpha = 0.58;
         ctx.font = '500 10px Inter, "Helvetica Neue", Arial, sans-serif';
         ctx.letterSpacing = "1.8px";
-        ctx.fillText(`BOOKSHELF  /  ${book.roman}`, pageLayout.margin, 48);
+        ctx.fillText(`BOOKSHELF  /  ${book.roman}`, 48, 48);
         ctx.textAlign = "right";
-        ctx.fillText(pad(pageIndex + 1), pageLayout.left + pageLayout.width - 48, 48);
+        ctx.fillText(pad(pageIndex + 1), logicalWidth - 48, 48);
         ctx.textAlign = "left";
-        ctx.fillRect(
-          pageLayout.margin,
-          64,
-          pageLayout.width - 96,
-          1
-        );
+        ctx.fillRect(48, 64, logicalWidth - 96, 1);
         ctx.globalAlpha = 1;
 
         if (pageIndex === 0) {
@@ -4355,12 +4305,7 @@
         }
 
         ctx.globalAlpha = 0.62;
-        ctx.fillRect(
-          pageLayout.margin,
-          logicalHeight - 48,
-          pageLayout.width - 96,
-          1
-        );
+        ctx.fillRect(48, logicalHeight - 48, logicalWidth - 96, 1);
         ctx.globalAlpha = 1;
         const texture = configureCanvasTexture(new THREE.CanvasTexture(canvas), {
           anisotropy: 16
@@ -5409,22 +5354,17 @@
           frontPageMaterial = blankPageMaterial;
           backPageMaterial = blankPageMaterial;
         } else {
-          // Desktop reader shows one page per spread (like mobile): each
-          // sheet carries one page. Sheets fan out so sheet 1 lies on top:
-          // the topmost unturned sheet is the RIGHT half of the spread, and
-          // the next sheet down (turned) is the left half. So the topmost
-          // sheet is page 1 (front) / page 2 (back), the next page 3/4 and
-          // so on — reading order, one page per sheet.
-          const frontTextureIndex = leafOrder * 2;
-          const backTextureIndex = frontTextureIndex + 1;
+          // Desktop reader shows one page per spread, like mobile. Each
+          // sheet is one page: its FRONT face carries the page and its back
+          // stays blank paper, so turning a sheet reveals the next page on
+          // the right and never text on the left. leafOrder 0 is the topmost
+          // sheet, so it is page 1, the one below page 2, and so on.
+          const sheetPageIndex = leafOrder;
           frontPageMaterial =
-            frontTextureIndex < INTERIOR_PAGE_COUNT
-              ? interiorPageMaterials[frontTextureIndex]
+            sheetPageIndex < INTERIOR_PAGE_COUNT
+              ? interiorPageMaterials[sheetPageIndex]
               : blankPageMaterial;
-          backPageMaterial =
-            backTextureIndex < INTERIOR_PAGE_COUNT
-              ? interiorPageMaterials[backTextureIndex]
-              : blankPageMaterial;
+          backPageMaterial = blankPageMaterial;
         }
         const pagePivot = new THREE.Group();
         pagePivot.name = `${book.id}-page-${pageIndex}`;
@@ -5434,11 +5374,9 @@
           pageDepth * 0.5 + 0.0015 + pageIndex * 0.0015
         );
         pagePivot.userData.restZ = pagePivot.position.z;
-        // Signed x of the right-hand page face (this sheet's front), used to
-        // aim the reading camera at the page rather than the book centre.
-        const visiblePageWidthForPose = pageWidth - spineWidth * 0.42;
-        pagePivot.userData.pageCenterX =
-          pagePivot.position.x + visiblePageWidthForPose * 0.5;
+        // Sheet size, used to frame the page in reading mode.
+        pagePivot.userData.pageWidth = pageWidth - spineWidth * 0.42;
+        pagePivot.userData.pageHeight = pageHeight - 0.014;
         pagePivot.userData.turnedZ = depth * 0.5 + board + 0.004 + leafOrder * 0.0015;
         const frontPageGeometry = new THREE.PlaneGeometry(
           1,
@@ -5781,23 +5719,29 @@
       return clamp(scaleForSafeWidth, 0.9, 1.32);
     }
 
-    // Reading-mode camera: frame the right-hand page — the one the reader
-    // sees — instead of the whole open book. The pose is derived from where
-    // that page actually sits (book pose x page offset), so the page stays
-    // centred and fills the screen the way the mobile reader does.
+    // Reading-mode camera: aim at the right-hand sheet — the page being
+    // read — and stand close enough that the page fills the screen. Derived
+    // from the sheet's real size, so it holds for any book format.
     function getReadingCameraPose() {
+      if (!activeBook) return null;
+      const sheet = activeBook.pagePivots[0];
+      if (!sheet) return null;
       const bookScale = getInspectScale();
-      const pageCenterX = activeBook
-        ? (activeBook.pagePivots[0].userData.pageCenterX || 0) * bookScale
-        : 0;
-      const target = new THREE.Vector3(
-        inspectPosition.x + pageCenterX,
-        inspectPosition.y,
-        inspectPosition.z
-      );
-      const view = inspectCameraPosition.clone().sub(inspectCameraTarget);
+      const pageW = sheet.userData.pageWidth || 0.9;
+      const pageH = sheet.userData.pageHeight || 1.5;
+      sheet.updateWorldMatrix(true, false);
+      // Centre of the sheet's front face, in world space.
+      const target = sheet.localToWorld(new THREE.Vector3(pageW * 0.5, 0, 0));
+      const dir = inspectCameraPosition
+        .clone()
+        .sub(inspectCameraTarget)
+        .normalize();
+      const worldHeight = pageH * bookScale;
+      const fitDistance = (worldHeight / READING_PAGE_FILL)
+        * 0.5
+        / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
       return {
-        position: target.clone().add(view.multiplyScalar(READING_ZOOM)),
+        position: target.clone().add(dir.multiplyScalar(fitDistance)),
         target
       };
     }
@@ -6199,9 +6143,7 @@
 
       previousPageButton.disabled = previousDisabled;
       nextPageButton.disabled = nextDisabled;
-      pageLabel.textContent = readingOpen
-        ? (currentSpread === 0 ? labels[0] : labels[(currentSpread - 1) * 2 + 2] || labels[0])
-        : "Closed";
+      pageLabel.textContent = readingOpen ? labels[currentSpread] : "Closed";
       pageCounter.textContent = readingOpen
         ? `${pad(currentSpread + 1)} / ${pad(LAST_READING_SPREAD + 1)}`
         : (viewWidth < 880 ? "Cover view" : "Click book to open");
@@ -6235,6 +6177,7 @@
     // turned yet) or close it again.
     function setReadingOpen(open, announce = true) {
       if (mode !== "detail" || !activeBook) return;
+      if (open && viewWidth < 880) return;
       cancelPageDrag();
       readingOpen = open;
       currentSpread = 0;
@@ -7957,29 +7900,38 @@
       resetButton.addEventListener("click", resetInspectionView);
       permalinkButton.addEventListener("click", copyPermalink);
 
-      window.__dbg = () => ({
-        mode, readingOpen, currentSpread, transitionTime,
-        camFov: camera.fov, rendererSize: [renderer.domElement.width, renderer.domElement.height],
-        bookPos: activeBook ? activeBook.root.position.toArray().map(n=>+n.toFixed(3)) : null,
-        bookScale: activeBook ? +activeBook.root.scale.x.toFixed(3) : null,
-        inspectPos: inspectPosition.toArray().map(n=>+n.toFixed(3)),
-        inspectCam: inspectCameraPosition.toArray().map(n=>+n.toFixed(3)),
-        cam: [camera.position.x, camera.position.y, camera.position.z].map(n=>+n.toFixed(3)),
-        tgt: [controls.target.x, controls.target.y, controls.target.z].map(n=>+n.toFixed(3)),
-        zoom: camera.zoom, fov: camera.fov, w: innerWidth, h: innerHeight,
-        bookBase: activeBook ? {...activeBook.base} : null,
-        pages: activeBook ? activeBook.pagePivots.map(p => {
-          const g = p.children[0];
-          const box = new THREE.Box3().setFromObject(g);
+      /* TEST-HOOK-BEGIN (local testing only — stripped before deploy) */
+      window.__test = {
+        finish: () => { if (mode === "opening") finishOpening(); if (mode === "closing") finishClosing(); this.draw(); },
+        reading: (v) => { setReadingOpen(v); this.draw(); },
+        turn: (d) => { turnPage(d); },
+        draw: () => { updatePaginatedBook(activeBook, 1, getDetailOpenAmount()); renderer.render(scene, camera); },
+        state: () => ({
+          mode, readingOpen, currentSpread, transitionTime,
+          cam: camera.position.toArray().map((n) => +n.toFixed(3)),
+          tgt: controls.target.toArray().map((n) => +n.toFixed(3)),
+          fov: camera.fov, w: viewWidth, h: viewHeight,
+          counter: (document.querySelector(".page-status") || {}).textContent
+            ? document.querySelector(".page-status").textContent.replace(/\s+/g, " ").trim() : null
+        }),
+        pageRect: () => {
+          if (!activeBook) return null;
+          const sheet = activeBook.pagePivots[0];
+          const mesh = sheet.children[0];
+          mesh.updateWorldMatrix(true, false);
+          const box = new THREE.Box3().setFromObject(mesh);
           const pts = [];
-          for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
-            const v = new THREE.Vector3(x,y,z).project(camera);
-            pts.push([Math.round((v.x*0.5+0.5)*innerWidth), Math.round((-v.y*0.5+0.5)*innerHeight)]);
-          }
-          const xs = pts.map(q=>q[0]), ys = pts.map(q=>q[1]);
-          return { rotY:+p.rotation.y.toFixed(2), x:[Math.min(...xs),Math.max(...xs)], y:[Math.min(...ys),Math.max(...ys)] };
-        }) : null
-      });
+          for (const x of [box.min.x, box.max.x])
+            for (const y of [box.min.y, box.max.y])
+              for (const z of [box.min.z, box.max.z]) {
+                const v = new THREE.Vector3(x, y, z).project(camera);
+                pts.push([Math.round((v.x * 0.5 + 0.5) * viewWidth), Math.round((-v.y * 0.5 + 0.5) * viewHeight)]);
+              }
+          const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+          return { x: [Math.min(...xs), Math.max(...xs)], y: [Math.min(...ys), Math.max(...ys)] };
+        }
+      };
+      /* TEST-HOOK-END */
       renderer.render(scene, camera);
       loading.hidden = true;
       experience.classList.add("webgl-ready");
@@ -8004,10 +7956,9 @@
 
     initialize()
       .then(() => { initialized = true; clearTimeout(loadingTimeout); })
-      .catch((err) => {
+      .catch(() => {
         initialized = true;
         clearTimeout(loadingTimeout);
-        if (!window.__initerr) window.__initerr = String(err && err.stack || err);
         showFallback("The interactive shelf could not be prepared. The complete static catalog remains available.");
       });
 
