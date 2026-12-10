@@ -3395,7 +3395,7 @@
     const SPREAD_COUNT = PAGINATED_LEAF_COUNT + 1;
     // Reading mode fills the screen with the one page being read: the page
     // takes this share of the viewport height, the rest is margin.
-    const READING_PAGE_FILL = 0.84;
+    const READING_PAGE_FILL = 0.9;
     const FLEXIBLE_PAGE_SEGMENTS = 18;
     const FLEXIBLE_PAGE_VERTICAL_SEGMENTS = 8;
     const PAGE_TURN_COMMIT_PROGRESS = 0.18;
@@ -5720,8 +5720,10 @@
     }
 
     // Reading-mode camera: aim at the right-hand sheet — the page being
-    // read — and stand close enough that the page fills the screen. Derived
-    // from the sheet's real size, so it holds for any book format.
+    // read — and stand close enough that the page fills the screen. The page
+    // is centred in the free area left of the detail panel (not the screen),
+    // so it never slides under the text. Derived from the sheet's real size,
+    // so it holds for any book format.
     function getReadingCameraPose() {
       if (!activeBook) return null;
       const sheet = activeBook.pagePivots[0];
@@ -5736,10 +5738,21 @@
         .clone()
         .sub(inspectCameraTarget)
         .normalize();
-      const worldHeight = pageH * bookScale;
-      const fitDistance = (worldHeight / READING_PAGE_FILL)
+      const fitDistance = ((pageH * bookScale) / READING_PAGE_FILL)
         * 0.5
         / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+      // Slide the page from the screen centre into the middle of the free
+      // column (the region the detail panel leaves uncovered).
+      const freeWidth = detailSafeWidth > 0 ? Math.min(detailSafeWidth, viewWidth) : viewWidth;
+      const shiftPx = viewWidth * 0.5 - freeWidth * 0.5;
+      if (Math.abs(shiftPx) > 1) {
+        const worldPerPx = (2 * fitDistance
+          * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))) / Math.max(viewHeight, 1);
+        const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+        right.y = 0;
+        right.normalize();
+        target.addScaledVector(right, -shiftPx * worldPerPx);
+      }
       return {
         position: target.clone().add(dir.multiplyScalar(fitDistance)),
         target
@@ -7455,7 +7468,14 @@
         transitionCameraTarget.copy(inspectCameraTarget);
         currentViewOffsetX = detailViewOffsetX;
         applyDetailViewOffset();
-        resetInspectionView();
+        const pose = readingOpen ? getReadingCameraPose() : null;
+        if (pose) {
+          camera.position.copy(pose.position);
+          controls.target.copy(pose.target);
+          controls.update();
+        } else {
+          resetInspectionView();
+        }
       }
       requestFrame();
     }
