@@ -5742,7 +5742,8 @@
         * 0.5
         / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
       // Slide the page from the screen centre into the middle of the free
-      // column (the region the detail panel leaves uncovered).
+      // column (the region the detail panel leaves uncovered): moving the
+      // camera right moves the page left on screen.
       const freeWidth = detailSafeWidth > 0 ? Math.min(detailSafeWidth, viewWidth) : viewWidth;
       const shiftPx = viewWidth * 0.5 - freeWidth * 0.5;
       if (Math.abs(shiftPx) > 1) {
@@ -5751,7 +5752,7 @@
         const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
         right.y = 0;
         right.normalize();
-        target.addScaledVector(right, -shiftPx * worldPerPx);
+        target.addScaledVector(right, shiftPx * worldPerPx);
       }
       return {
         position: target.clone().add(dir.multiplyScalar(fitDistance)),
@@ -6196,6 +6197,14 @@
       currentSpread = 0;
       // Frame the page when reading and the closed book when not: same
       // viewing angle, closer or further, aimed at the page or the book.
+      // The reading pose does its own centring, so the closed-book view
+      // offset must be cleared while reading and restored on close.
+      if (open) {
+        currentViewOffsetX = 0;
+      } else {
+        currentViewOffsetX = detailViewOffsetX;
+      }
+      applyDetailViewOffset();
       const pose = open
         ? getReadingCameraPose()
         : { position: inspectCameraPosition, target: inspectCameraTarget };
@@ -7920,38 +7929,6 @@
       resetButton.addEventListener("click", resetInspectionView);
       permalinkButton.addEventListener("click", copyPermalink);
 
-      /* TEST-HOOK-BEGIN (local testing only — stripped before deploy) */
-      window.__test = {
-        finish: () => { if (mode === "opening") finishOpening(); if (mode === "closing") finishClosing(); this.draw(); },
-        reading: (v) => { setReadingOpen(v); this.draw(); },
-        turn: (d) => { turnPage(d); },
-        draw: () => { updatePaginatedBook(activeBook, 1, getDetailOpenAmount()); renderer.render(scene, camera); },
-        state: () => ({
-          mode, readingOpen, currentSpread, transitionTime,
-          cam: camera.position.toArray().map((n) => +n.toFixed(3)),
-          tgt: controls.target.toArray().map((n) => +n.toFixed(3)),
-          fov: camera.fov, w: viewWidth, h: viewHeight,
-          counter: (document.querySelector(".page-status") || {}).textContent
-            ? document.querySelector(".page-status").textContent.replace(/\s+/g, " ").trim() : null
-        }),
-        pageRect: () => {
-          if (!activeBook) return null;
-          const sheet = activeBook.pagePivots[0];
-          const mesh = sheet.children[0];
-          mesh.updateWorldMatrix(true, false);
-          const box = new THREE.Box3().setFromObject(mesh);
-          const pts = [];
-          for (const x of [box.min.x, box.max.x])
-            for (const y of [box.min.y, box.max.y])
-              for (const z of [box.min.z, box.max.z]) {
-                const v = new THREE.Vector3(x, y, z).project(camera);
-                pts.push([Math.round((v.x * 0.5 + 0.5) * viewWidth), Math.round((-v.y * 0.5 + 0.5) * viewHeight)]);
-              }
-          const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
-          return { x: [Math.min(...xs), Math.max(...xs)], y: [Math.min(...ys), Math.max(...ys)] };
-        }
-      };
-      /* TEST-HOOK-END */
       renderer.render(scene, camera);
       loading.hidden = true;
       experience.classList.add("webgl-ready");
