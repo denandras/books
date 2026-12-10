@@ -3285,7 +3285,6 @@
     let viewHeight = window.innerHeight;
     let detailViewOffsetX = 0;
     let currentViewOffsetX = 0;
-    let currentViewOffsetY = 0;
     let detailSafeWidth = viewWidth * 0.6;
     let themeInitialized = false;
     let themeMoving = false;
@@ -3406,10 +3405,11 @@
     const COVER_CLOSE_COMMIT_PROGRESS = 0.2;
     const DETAIL_TRANSITION_DURATION = 0.92;
     const SHELF_TRANSITION_DURATION = 0.92;
-    // The open book shows one page per spread, so the title page is spread 1
-    // (not the closed-book state) and the last spread is the last right-hand
-    // page, never the blank inside-back state.
-    const FIRST_READING_SPREAD = 1;
+    // Spread = how many sheets are turned. Spread 0 is the open book on its
+    // title page (nothing turned), spread k shows page 2k-1 on the left and
+    // page 2k on the right. Because each desktop sheet carries one page,
+    // the last real page lands on the last spread.
+    const FIRST_READING_SPREAD = 0;
     const LAST_READING_SPREAD = PAGINATED_LEAF_COUNT;
     let openingViewOffsetX = 0;
     let closingViewOffsetX = 0;
@@ -5410,11 +5410,12 @@
           backPageMaterial = blankPageMaterial;
         } else {
           // Desktop reader shows one page per spread (like mobile): each
-          // sheet carries one page. The sheet's front is the left half of the
-          // open spread when unturned; its back is the right half once the
-          // sheet is turned. So front = even page, back = odd page, in
-          // reading order (page 1 = sheet 1 front, page 2 = sheet 1 back …).
-          const frontTextureIndex = (PAGINATED_LEAF_COUNT - 1 - leafOrder) * 2;
+          // sheet carries one page. Sheets fan out so sheet 1 lies on top:
+          // the topmost unturned sheet is the RIGHT half of the spread, and
+          // the next sheet down (turned) is the left half. So the topmost
+          // sheet is page 1 (front) / page 2 (back), the next page 3/4 and
+          // so on — reading order, one page per sheet.
+          const frontTextureIndex = leafOrder * 2;
           const backTextureIndex = frontTextureIndex + 1;
           frontPageMaterial =
             frontTextureIndex < INTERIOR_PAGE_COUNT
@@ -5433,6 +5434,11 @@
           pageDepth * 0.5 + 0.0015 + pageIndex * 0.0015
         );
         pagePivot.userData.restZ = pagePivot.position.z;
+        // Signed x of the right-hand page face (this sheet's front), used to
+        // aim the reading camera at the page rather than the book centre.
+        const visiblePageWidthForPose = pageWidth - spineWidth * 0.42;
+        pagePivot.userData.pageCenterX =
+          pagePivot.position.x + visiblePageWidthForPose * 0.5;
         pagePivot.userData.turnedZ = depth * 0.5 + board + 0.004 + leafOrder * 0.0015;
         const frontPageGeometry = new THREE.PlaneGeometry(
           1,
@@ -5775,43 +5781,29 @@
       return clamp(scaleForSafeWidth, 0.9, 1.32);
     }
 
-    // Reading-mode camera: closer to the book so the closed detail pose, the
-    // open spread and the single page are all comfortably framed.
+    // Reading-mode camera: frame the right-hand page — the one the reader
+    // sees — instead of the whole open book. The pose is derived from where
+    // that page actually sits (book pose x page offset), so the page stays
+    // centred and fills the screen the way the mobile reader does.
     function getReadingCameraPose() {
+      const bookScale = getInspectScale();
+      const pageCenterX = activeBook
+        ? (activeBook.pagePivots[0].userData.pageCenterX || 0) * bookScale
+        : 0;
+      const target = new THREE.Vector3(
+        inspectPosition.x + pageCenterX,
+        inspectPosition.y,
+        inspectPosition.z
+      );
       const view = inspectCameraPosition.clone().sub(inspectCameraTarget);
       return {
-        position: inspectPosition.clone().add(view.multiplyScalar(READING_ZOOM)),
-        target: inspectPosition.clone()
+        position: target.clone().add(view.multiplyScalar(READING_ZOOM)),
+        target
       };
     }
 
     function applyDetailViewOffset() {
-      const reading = mode === "detail" && readingOpen && viewWidth >= 880;
-      if (reading) {
-        // Shift the rendered window by half a quadrant so the page that sits
-        // in the lower-right quadrant of the screen lands in the middle.
-        // Offset only: OrbitControls owns the camera pose.
-        const nextX = viewWidth * 0.5;
-        const nextY = viewHeight * 0.5;
-        if (
-          Math.abs(currentViewOffsetX - nextX) < 0.5
-          && Math.abs(currentViewOffsetY - nextY) < 0.5
-        ) {
-          return;
-        }
-        currentViewOffsetX = nextX;
-        currentViewOffsetY = nextY;
-        camera.setViewOffset(
-          viewWidth,
-          viewHeight,
-          nextX,
-          nextY,
-          viewWidth,
-          viewHeight
-        );
-        return;
-      }
-      if (Math.abs(currentViewOffsetX) < 0.5 && Math.abs(currentViewOffsetY) < 0.5) {
+      if (Math.abs(currentViewOffsetX) < 0.5) {
         camera.clearViewOffset();
         return;
       }
@@ -5819,7 +5811,7 @@
         viewWidth,
         viewHeight,
         currentViewOffsetX,
-        currentViewOffsetY,
+        0,
         viewWidth,
         viewHeight
       );
@@ -6207,9 +6199,11 @@
 
       previousPageButton.disabled = previousDisabled;
       nextPageButton.disabled = nextDisabled;
-      pageLabel.textContent = readingOpen ? labels[currentSpread] : "Closed";
+      pageLabel.textContent = readingOpen
+        ? (currentSpread === 0 ? labels[0] : labels[(currentSpread - 1) * 2 + 2] || labels[0])
+        : "Closed";
       pageCounter.textContent = readingOpen
-        ? `${pad(currentSpread)} / ${pad(LAST_READING_SPREAD)}`
+        ? `${pad(currentSpread + 1)} / ${pad(LAST_READING_SPREAD + 1)}`
         : (viewWidth < 880 ? "Cover view" : "Click book to open");
       toggleBookButton.textContent = readingOpen ? "Close book" : "Open book";
       toggleBookButton.setAttribute("aria-pressed", String(readingOpen));
@@ -6233,16 +6227,28 @@
       );
 
       if (announce && activeBook && readingOpen) {
-        liveRegion.textContent = `Page ${currentSpread} of ${LAST_READING_SPREAD}: ${labels[currentSpread]}.`;
+        liveRegion.textContent = `Spread ${currentSpread + 1} of ${LAST_READING_SPREAD + 1}: ${labels[currentSpread]}.`;
       }
     }
 
+    // Drag/click on the cover: open the book to its title page (no page
+    // turned yet) or close it again.
     function setReadingOpen(open, announce = true) {
-      if (open) {
-        finishCoverOpening();
-      } else {
-        finishCoverClosing();
-      }
+      if (mode !== "detail" || !activeBook) return;
+      cancelPageDrag();
+      readingOpen = open;
+      currentSpread = 0;
+      // Frame the page when reading and the closed book when not: same
+      // viewing angle, closer or further, aimed at the page or the book.
+      const pose = open
+        ? getReadingCameraPose()
+        : { position: inspectCameraPosition, target: inspectCameraTarget };
+      camera.position.copy(pose.position);
+      controls.target.copy(pose.target);
+      controls.update();
+      updatePageControls(false);
+      pointerDirty = true;
+      requestFrame();
     }
 
     function turnPage(direction) {
@@ -6256,46 +6262,6 @@
       currentSpread = nextSpread;
       audio.playCue("page", { rate: direction > 0 ? 1 : 0.93 });
       updatePageControls(true);
-      requestFrame();
-    }
-
-    // The cover opens, then the reader lands on the title page: the opening
-    // turn is the transition from the closed book (spread 0) to spread 1.
-    function finishCoverOpening() {
-      cancelPageDrag();
-      readingOpen = true;
-      currentSpread = FIRST_READING_SPREAD;
-      audio.playCue("open");
-      // Frame the page: pull the camera closer to the open book.
-      const pose = getReadingCameraPose();
-      camera.position.copy(pose.position);
-      controls.target.copy(pose.target);
-      controls.update();
-      applyDetailViewOffset();
-      updatePageControls(false);
-      pointerDirty = true;
-      if (activeBook) {
-        liveRegion.textContent = `${activeBook.data.title} opened to its title page. Drag a page horizontally or use the arrow controls to read.`;
-      }
-      requestFrame();
-    }
-
-    // Closing the book returns to the closed cover: the reverse of opening.
-    function finishCoverClosing() {
-      cancelPageDrag();
-      readingOpen = false;
-      currentSpread = 0;
-      audio.playCue("close");
-      // Back to the closed-book framing.
-      camera.position.copy(inspectCameraPosition);
-      controls.target.copy(inspectCameraTarget);
-      controls.update();
-      applyDetailViewOffset();
-      updatePageControls(false);
-      pointerDirty = true;
-      if (activeBook) {
-        liveRegion.textContent = `${activeBook.data.title} closed. Drag the cover, click the book, or use Open book to begin reading.`;
-      }
       requestFrame();
     }
 
@@ -6747,9 +6713,9 @@
       }
       resetPageDrag();
       if (shouldCloseCover) {
-        finishCoverClosing();
+        setReadingOpen(false);
       } else if (shouldOpenCover) {
-        finishCoverOpening();
+        setReadingOpen(true);
       } else if (shouldTurnPage) {
         turnPage(turnDirection);
       } else {
@@ -6962,7 +6928,7 @@
       } else if (shouldClickOpen) {
         resetPageDrag();
         detailPress.allowClick = false;
-        finishCoverOpening();
+        setReadingOpen(true);
       } else {
         if (dragKind === "cover-open") {
           detailPress.allowClick = false;
@@ -7025,7 +6991,7 @@
         setPointerFromEvent(event);
         if (!activeBookAtPointer()) return;
         event.preventDefault();
-        finishCoverOpening();
+        setReadingOpen(true);
         return;
       }
       if (mode !== "hero" || event.button !== 0) return;
@@ -7556,7 +7522,7 @@
       if (event.key === "Escape" && mode === "detail") {
         event.preventDefault();
         if (readingOpen) {
-          finishCoverClosing();
+          setReadingOpen(false);
         } else {
           closeDetail();
         }
@@ -7571,7 +7537,7 @@
           return;
         } else if (mode === "detail" && !readingOpen && viewWidth >= 880) {
           event.preventDefault();
-          finishCoverOpening();
+          setReadingOpen(true);
           return;
         }
       }
@@ -7980,10 +7946,10 @@
       toggleBookButton.addEventListener("click", () => {
         if (readingOpen) {
           // When book is open and "Close book" is clicked, close the book AND return to shelf
-          finishCoverClosing();
+          setReadingOpen(false);
           closeDetail();
         } else {
-          finishCoverOpening();
+          setReadingOpen(true);
         }
       });
       previousPageButton.addEventListener("click", () => turnPage(-1));
