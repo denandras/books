@@ -3387,12 +3387,16 @@
     const scratchVector = new THREE.Vector3();
     const shelfBoardTop = 0.47;
     const spacing = 1.5;
-    const PAGINATED_LEAF_COUNT = 4;
+    // Sheets of paper the reader can turn. The real count is per book (one
+    // page per sheet, driven by how much note content the book has); this is
+    // only the minimum physical block.
+    const MIN_PAGE_SHEETS = 4;
+    const MAX_INTERIOR_PAGES = 10;
     // Each spread is one state: spread N has sheet N on the right and sheet
     // N-1's back on the left, so there is one spread per leaf plus a closed
     // book state (spread 0). Desktop renders one page per spread (left stays
     // blank), exactly like mobile.
-    const SPREAD_COUNT = PAGINATED_LEAF_COUNT + 1;
+
     // Reading mode fills the screen with the one page being read: the page
     // takes this share of the viewport height, the rest is margin.
     const READING_PAGE_FILL = 0.9;
@@ -3406,9 +3410,19 @@
     // Spread = how many sheets are turned. Spread 0 is the open book on its
     // title page; spread k has k sheets turned and shows page k+1 on the
     // right, with the turned sheet's blank back on the left. One page per
-    // spread, so the last page is the last spread.
+    // spread, so the last spread is the last page of that particular book.
     const FIRST_READING_SPREAD = 0;
-    const LAST_READING_SPREAD = PAGINATED_LEAF_COUNT - 1;
+    function getActiveRig() {
+      return activeBook || (bookRigs && bookRigs[selectedIndex]) || null;
+    }
+    function getPageCount(rig) {
+      const source = rig && rig.pageCount !== undefined ? rig : getActiveRig();
+      const count = source && source.pageCount;
+      return Math.max(1, Math.min(count || 1, MAX_INTERIOR_PAGES));
+    }
+    function getLastSpread() {
+      return Math.max(FIRST_READING_SPREAD, getPageCount() - 1);
+    }
     let openingViewOffsetX = 0;
     let closingViewOffsetX = 0;
 
@@ -3940,7 +3954,6 @@
     // Desktop reading shows ONE page per spread (like mobile). Each sheet of
     // paper is one page, so a sheet's texture is that page in full — no
     // half-width split — and the camera simply frames the right-hand sheet.
-    const INTERIOR_PAGE_COUNT = 4;
 
     function extractContentBlocks(html) {
       const container = document.createElement("div");
@@ -4133,14 +4146,12 @@
 
       if (page.length) pages.push(page);
 
-      // Desktop renders one page per sheet and every page sits on the right,
-      // so there are exactly INTERIOR_PAGE_COUNT - 1 content pages (the
-      // title page is the first). Anything past that is unreachable.
-      const single = viewWidth >= 820;
-      if (single) {
-        const contentPages = pages.slice(0, INTERIOR_PAGE_COUNT - 1);
-        while (contentPages.length < INTERIOR_PAGE_COUNT - 1) contentPages.push([]);
-        return contentPages;
+      // Desktop renders one page per sheet, so the page count is whatever the
+      // content needs — trailing blank pages are dropped, so a one-paragraph
+      // note is a one-page book and a long note keeps all its pages.
+      if (viewWidth >= 820) {
+        const trimmed = pages.filter((p) => p.length > 0);
+        return trimmed.slice(0, MAX_INTERIOR_PAGES - 1);
       }
 
       // Pad to 7 content pages so the reading layout stays stable even for
@@ -4253,10 +4264,11 @@
 
     function makeInteriorPageTextures(book) {
       const isMobile = viewWidth < 820;
-      // 4 interior pages on all platforms (was 8 on desktop). The reading
-      // view only shows PAGINATED_LEAF_COUNT=4 leaves anyway, so pages 5-8
-      // are never visible. This cuts ~72 MB of texture memory (12 books).
-      const pageCount = INTERIOR_PAGE_COUNT;
+      const blocks = extractContentBlocks(book.content);
+      const contentPages = paginateContent(blocks);
+      // Title page + as many content pages as the note needs, capped so a
+      // runaway note cannot exhaust texture memory. Most notes are one page.
+      const pageCount = Math.min(1 + contentPages.length, MAX_INTERIOR_PAGES);
       const inkColor = new THREE.Color(book.color).lerp(new THREE.Color(0x211b16), 0.62);
       // Enforce sufficient contrast against the cream paper (#e8e1d3). If the
       // computed ink still reads too light, darken it further.
@@ -4266,9 +4278,6 @@
       }
       const ink = `#${inkColor.getHexString()}`;
       const accent = `#${inkColor.clone().lerp(new THREE.Color(0xc87046), 0.4).getHexString()}`;
-
-      const blocks = extractContentBlocks(book.content);
-      const contentPages = paginateContent(blocks);
 
       // 384x576 on mobile, 512x768 on desktop.
       const canvasW = isMobile ? 384 : 512;
@@ -5345,8 +5354,11 @@
       const pagePivots = [];
       const pageSurfaces = [];
       const isMobileView = viewWidth < 820;
-      for (let pageIndex = 0; pageIndex < 6; pageIndex += 1) {
-        const leafOrder = 5 - pageIndex;
+      // One turnable sheet per page, plus two blank sheets underneath so the
+      // page block keeps its thickness; never fewer than the physical minimum.
+      const sheetTotal = Math.max(MIN_PAGE_SHEETS, interiorPageMaterials.length + 2);
+      for (let pageIndex = 0; pageIndex < sheetTotal; pageIndex += 1) {
+        const leafOrder = sheetTotal - 1 - pageIndex;
         let frontPageMaterial, backPageMaterial;
         if (isMobileView) {
           // Mobile: no interior page textures — all pages use the blank
@@ -5361,7 +5373,7 @@
           // sheet, so it is page 1, the one below page 2, and so on.
           const sheetPageIndex = leafOrder;
           frontPageMaterial =
-            sheetPageIndex < INTERIOR_PAGE_COUNT
+            sheetPageIndex < interiorPageMaterials.length
               ? interiorPageMaterials[sheetPageIndex]
               : blankPageMaterial;
           backPageMaterial = blankPageMaterial;
@@ -5612,6 +5624,7 @@
         pageBlock,
         pagePivots,
         pageSurfaces,
+        pageCount: Math.max(1, interiorPageMaterials.length || 1),
         pageGestureSurfaces: [...pageSurfaces, pageBlock],
         hit,
         coverTexture,
@@ -6138,28 +6151,28 @@
       detailPanel.scrollTop = 0;
     }
 
-    function getSpreadLabels(book) {
-      return [
-        "Title page",
-        "Content · Part 1",
-        "Content · Part 2",
-        "Content · Part 3",
-        "Content · Part 4"
-      ];
+    function getSpreadLabels() {
+      const total = getPageCount();
+      const labels = ["Title page"];
+      for (let index = 1; index < total; index += 1) {
+        labels.push(`Content · Part ${index}`);
+      }
+      return labels;
     }
 
     function updatePageControls(announce = false) {
       const book = activeBook?.data || BOOKS[selectedIndex];
-      const labels = getSpreadLabels(book);
+      const labels = getSpreadLabels();
+      const lastSpread = getLastSpread();
       const interactionLocked = mode !== "detail" || !readingOpen;
       const previousDisabled = interactionLocked || currentSpread === FIRST_READING_SPREAD;
-      const nextDisabled = interactionLocked || currentSpread === LAST_READING_SPREAD;
+      const nextDisabled = interactionLocked || currentSpread >= lastSpread;
 
       previousPageButton.disabled = previousDisabled;
       nextPageButton.disabled = nextDisabled;
-      pageLabel.textContent = readingOpen ? labels[currentSpread] : "Closed";
+      pageLabel.textContent = readingOpen ? (labels[currentSpread] || labels[labels.length - 1]) : "Closed";
       pageCounter.textContent = readingOpen
-        ? `${pad(currentSpread + 1)} / ${pad(LAST_READING_SPREAD + 1)}`
+        ? `${pad(currentSpread + 1)} / ${pad(lastSpread + 1)}`
         : (viewWidth < 880 ? "Cover view" : "Click book to open");
       toggleBookButton.textContent = readingOpen ? "Close book" : "Open book";
       toggleBookButton.setAttribute("aria-pressed", String(readingOpen));
@@ -6183,7 +6196,7 @@
       );
 
       if (announce && activeBook && readingOpen) {
-        liveRegion.textContent = `Spread ${currentSpread + 1} of ${LAST_READING_SPREAD + 1}: ${labels[currentSpread]}.`;
+        liveRegion.textContent = `Page ${currentSpread + 1} of ${lastSpread + 1}: ${labels[currentSpread]}.`;
       }
     }
 
@@ -6221,7 +6234,7 @@
       const nextSpread = clamp(
         currentSpread + direction,
         FIRST_READING_SPREAD,
-        LAST_READING_SPREAD
+        getLastSpread()
       );
       if (nextSpread === currentSpread) return;
       currentSpread = nextSpread;
@@ -6365,7 +6378,7 @@
         let dragCurveBoost = 0;
         let flexTwistTarget = 0;
 
-        if (leafOrder < PAGINATED_LEAF_COUNT) {
+        if (leafOrder < (rig.pageCount || 1)) {
           const isTurned = leafOrder < currentSpread;
           const unturnedTarget = -0.038 + leafOrder * 0.008;
           const turnedTarget = -Math.PI + 0.085 + leafOrder * 0.014;
@@ -6419,7 +6432,7 @@
             delta
           );
         } else {
-          pageTarget = -0.006 + (leafOrder - PAGINATED_LEAF_COUNT) * 0.003;
+          pageTarget = -0.006 + (leafOrder - (rig.pageCount || 1)) * 0.003;
           pagePivot.position.z = damp(
             pagePivot.position.z,
             pagePivot.userData.restZ,
@@ -6845,7 +6858,7 @@
         if (pageDrag.direction === 0 && horizontalDistance >= 6) {
           const direction = deltaX < 0 ? 1 : -1;
           const directionAvailable = direction > 0
-            ? currentSpread < LAST_READING_SPREAD
+            ? currentSpread < getLastSpread()
             : currentSpread > FIRST_READING_SPREAD;
           pageDrag.direction = directionAvailable ? direction : 0;
         }
