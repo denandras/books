@@ -3388,6 +3388,10 @@
     const shelfBoardTop = 0.47;
     const spacing = 1.5;
     const PAGINATED_LEAF_COUNT = 4;
+    // Each spread is one state: spread N has sheet N on the right and sheet
+    // N-1's back on the left, so there is one spread per leaf plus a closed
+    // book state (spread 0). Desktop renders one page per spread (left stays
+    // blank), exactly like mobile.
     const SPREAD_COUNT = PAGINATED_LEAF_COUNT + 1;
     const FLEXIBLE_PAGE_SEGMENTS = 18;
     const FLEXIBLE_PAGE_VERTICAL_SEGMENTS = 8;
@@ -3396,6 +3400,11 @@
     const COVER_CLOSE_COMMIT_PROGRESS = 0.2;
     const DETAIL_TRANSITION_DURATION = 0.92;
     const SHELF_TRANSITION_DURATION = 0.92;
+    // The open book shows one page per spread, so the title page is spread 1
+    // (not the closed-book state) and the last spread is the last right-hand
+    // page, never the blank inside-back state.
+    const FIRST_READING_SPREAD = 1;
+    const LAST_READING_SPREAD = PAGINATED_LEAF_COUNT;
     let openingViewOffsetX = 0;
     let closingViewOffsetX = 0;
 
@@ -3924,6 +3933,15 @@
     const CONTENT_MAX_WIDTH = 512 - CONTENT_MARGIN_X * 2 - 10;
     const CONTENT_TOP = 132;
     const CONTENT_BOTTOM = 690;
+    // Desktop single-page reading split (512x768 interior canvas): the page
+    // the reader sees is the RIGHT half of the open spread; the left half is
+    // the mirror-image back of the sheet and stays blank apart from the
+    // paper texture. Values are measured against the sheet edge: 54px sheet
+    // edge + 6px gutter → 60, then the same 54px text margin → 114.
+    const READER_LEFT_PAGE_X = 60;
+    const READER_PAGE_WIDTH = 452;
+    const READING_TEXT_WIDTH = READER_PAGE_WIDTH - 54 * 2 + 10;
+    const INTERIOR_PAGE_COUNT = 4;
 
     function extractContentBlocks(html) {
       const container = document.createElement("div");
@@ -4015,11 +4033,35 @@
       return lines;
     }
 
+    // Desktop reading view shows ONE page per spread (like mobile), so a page
+    // is only as wide as half the book. The canvas still covers the whole
+    // open spread on desktop; content is drawn into the right half only.
+    // Page geometry constants (CONTENT_TOP / CONTENT_BOTTOM / margins) are
+    // shared with the desktop canvas coordinates, so this stays in one place.
+    function isSinglePageReading() {
+      return viewWidth >= 820;
+    }
+
+    // Horizontal position (canvas px) where the single rendered page starts.
+    function getReadingPageLayout() {
+      if (isSinglePageReading()) {
+        return {
+          left: READER_LEFT_PAGE_X,
+          width: READER_PAGE_WIDTH,
+          margin: CONTENT_MARGIN_X - READER_LEFT_PAGE_X
+        };
+      }
+      return { left: 0, width: 512, margin: CONTENT_MARGIN_X };
+    }
+
     function measureContentBlock(ctx, block) {
       ctx.font = getContentBlockFont(block.type);
       ctx.letterSpacing = "0px";
       const indent = getContentBlockIndent(block.type);
-      const lines = wrapTextToWidth(ctx, block.text, CONTENT_MAX_WIDTH - indent);
+      const textWidth = isSinglePageReading()
+        ? READING_TEXT_WIDTH
+        : CONTENT_MAX_WIDTH;
+      const lines = wrapTextToWidth(ctx, block.text, textWidth - indent);
       const lineHeight = getContentBlockLineHeight(block.type);
       const spaceBefore = block.type === "heading-sm" || block.type === "heading-lg"
         ? 16
@@ -4116,6 +4158,19 @@
 
       if (page.length) pages.push(page);
 
+      // Blank back pages so long content still ends on a right-hand page.
+      // Desktop renders one page per sheet: page 1 = sheet 1 front,
+      // page 2 = sheet 1 back, and so on, so every content page must be
+      // followed by a blank back page (otherwise page 3 would appear on the
+      // turned sheet's back and read as if a page had been skipped).
+      if (isSinglePageReading()) {
+        const splitPages = [];
+        pages.forEach((contentPage) => {
+          splitPages.push(contentPage, []);
+        });
+        return splitPages;
+      }
+
       // Pad to 7 content pages so the reading layout stays stable even for
       // short (or empty) content.
       while (pages.length < 7) pages.push([]);
@@ -4127,18 +4182,19 @@
       ctx.fillStyle = ink;
       ctx.strokeStyle = ink;
       let y = CONTENT_TOP;
+      const layout = getReadingPageLayout();
 
       // Safety net: clip to content area so nothing ever draws past the
       // page boundary even if a measurement drifts.
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, CONTENT_TOP, 512, CONTENT_BOTTOM - CONTENT_TOP);
+      ctx.rect(layout.left, CONTENT_TOP, layout.width, CONTENT_BOTTOM - CONTENT_TOP);
       ctx.clip();
 
       blocks.forEach((block) => {
         const indent = getContentBlockIndent(block.type);
         const lineHeight = block.lineHeight;
-        const textX = CONTENT_MARGIN_X + indent;
+        const textX = layout.margin + indent;
 
         ctx.font = getContentBlockFont(block.type);
         ctx.letterSpacing = "0px";
@@ -4158,9 +4214,9 @@
             ctx.globalAlpha = 0.55;
             ctx.lineWidth = 3;
             ctx.beginPath();
-            ctx.moveTo(CONTENT_MARGIN_X + 2, y - lineHeight * 0.5);
+            ctx.moveTo(layout.margin + 2, y - lineHeight * 0.5);
             ctx.lineTo(
-              CONTENT_MARGIN_X + 2,
+              layout.margin + 2,
               y + block.lines.length * lineHeight - lineHeight * 0.5
             );
             ctx.stroke();
@@ -4182,7 +4238,7 @@
             ctx.fillStyle = accent;
             ctx.globalAlpha = 0.8;
             ctx.beginPath();
-            ctx.arc(CONTENT_MARGIN_X + 4, lineY - 4, 1.8, 0, Math.PI * 2);
+            ctx.arc(layout.margin + 4, lineY - 4, 1.8, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
             ctx.fillStyle = ink;
@@ -4197,6 +4253,7 @@
     }
 
     function drawTitlePage(ctx, book, ink, accent) {
+      const layout = getReadingPageLayout();
       ctx.fillStyle = ink;
       ctx.strokeStyle = ink;
 
@@ -4207,7 +4264,15 @@
       ctx.letterSpacing = "0px";
       const titleLineHeight = Math.round(titleFont * 1.12);
       const maxTitleLines = titleLen > 40 ? 4 : titleLen > 25 ? 3 : 2;
-      drawWrappedCanvasText(ctx, book.title, 52, 246, 24, titleLineHeight, maxTitleLines);
+      drawWrappedCanvasText(
+        ctx,
+        book.title,
+        layout.margin,
+        246,
+        READING_TEXT_WIDTH,
+        titleLineHeight,
+        maxTitleLines
+      );
 
       // Position author below the title, adapt to title height
       const titleEndY = 246 + titleLineHeight * maxTitleLines;
@@ -4215,12 +4280,12 @@
       ctx.globalAlpha = 0.62;
       ctx.fillStyle = accent;
       ctx.font = '400 20px "Iowan Old Style", Baskerville, Georgia, serif';
-      ctx.fillText(book.author || "", 54, authorY);
+      ctx.fillText(book.author || "", layout.margin, authorY);
 
       ctx.fillStyle = ink;
       ctx.font = '500 10px Inter, "Helvetica Neue", Arial, sans-serif';
       ctx.letterSpacing = "1.6px";
-      ctx.fillText(`${book.roman}  ·  BOOKSHELF`, 54, 500);
+      ctx.fillText(`${book.roman}  ·  BOOKSHELF`, layout.margin, 500);
       ctx.globalAlpha = 1;
     }
 
@@ -4229,7 +4294,8 @@
       // 4 interior pages on all platforms (was 8 on desktop). The reading
       // view only shows PAGINATED_LEAF_COUNT=4 leaves anyway, so pages 5-8
       // are never visible. This cuts ~72 MB of texture memory (12 books).
-      const pageCount = 4;
+      const pageCount = INTERIOR_PAGE_COUNT;
+      const pageLayout = getReadingPageLayout();
       const inkColor = new THREE.Color(book.color).lerp(new THREE.Color(0x211b16), 0.62);
       // Enforce sufficient contrast against the cream paper (#e8e1d3). If the
       // computed ink still reads too light, darken it further.
@@ -4264,11 +4330,16 @@
         ctx.globalAlpha = 0.58;
         ctx.font = '500 10px Inter, "Helvetica Neue", Arial, sans-serif';
         ctx.letterSpacing = "1.8px";
-        ctx.fillText(`BOOKSHELF  /  ${book.roman}`, 48, 48);
+        ctx.fillText(`BOOKSHELF  /  ${book.roman}`, pageLayout.margin, 48);
         ctx.textAlign = "right";
-        ctx.fillText(pad(pageIndex + 1), logicalWidth - 48, 48);
+        ctx.fillText(pad(pageIndex + 1), pageLayout.left + pageLayout.width - 48, 48);
         ctx.textAlign = "left";
-        ctx.fillRect(48, 64, logicalWidth - 96, 1);
+        ctx.fillRect(
+          pageLayout.margin,
+          64,
+          pageLayout.width - 96,
+          1
+        );
         ctx.globalAlpha = 1;
 
         if (pageIndex === 0) {
@@ -4278,7 +4349,12 @@
         }
 
         ctx.globalAlpha = 0.62;
-        ctx.fillRect(48, logicalHeight - 48, logicalWidth - 96, 1);
+        ctx.fillRect(
+          pageLayout.margin,
+          logicalHeight - 48,
+          pageLayout.width - 96,
+          1
+        );
         ctx.globalAlpha = 1;
         const texture = configureCanvasTexture(new THREE.CanvasTexture(canvas), {
           anisotropy: 16
@@ -5327,12 +5403,21 @@
           frontPageMaterial = blankPageMaterial;
           backPageMaterial = blankPageMaterial;
         } else {
-          frontPageMaterial = leafOrder < 4
-            ? interiorPageMaterials[leafOrder * 2]
-            : blankPageMaterial;
-          backPageMaterial = leafOrder < 4
-            ? interiorPageMaterials[leafOrder * 2 + 1]
-            : blankPageMaterial;
+          // Desktop reader shows one page per spread (like mobile): each
+          // sheet carries one page. The sheet's front is the left half of the
+          // open spread when unturned; its back is the right half once the
+          // sheet is turned. So front = even page, back = odd page, in
+          // reading order (page 1 = sheet 1 front, page 2 = sheet 1 back …).
+          const frontTextureIndex = (PAGINATED_LEAF_COUNT - 1 - leafOrder) * 2;
+          const backTextureIndex = frontTextureIndex + 1;
+          frontPageMaterial =
+            frontTextureIndex < INTERIOR_PAGE_COUNT
+              ? interiorPageMaterials[frontTextureIndex]
+              : blankPageMaterial;
+          backPageMaterial =
+            backTextureIndex < INTERIOR_PAGE_COUNT
+              ? interiorPageMaterials[backTextureIndex]
+              : blankPageMaterial;
         }
         const pagePivot = new THREE.Group();
         pagePivot.name = `${book.id}-page-${pageIndex}`;
@@ -6076,14 +6161,14 @@
       const book = activeBook?.data || BOOKS[selectedIndex];
       const labels = getSpreadLabels(book);
       const interactionLocked = mode !== "detail" || !readingOpen;
-      const previousDisabled = interactionLocked || currentSpread === 0;
-      const nextDisabled = interactionLocked || currentSpread === SPREAD_COUNT - 1;
+      const previousDisabled = interactionLocked || currentSpread === FIRST_READING_SPREAD;
+      const nextDisabled = interactionLocked || currentSpread === LAST_READING_SPREAD;
 
       previousPageButton.disabled = previousDisabled;
       nextPageButton.disabled = nextDisabled;
       pageLabel.textContent = readingOpen ? labels[currentSpread] : "Closed";
       pageCounter.textContent = readingOpen
-        ? `${pad(currentSpread + 1)} / ${pad(SPREAD_COUNT)}`
+        ? `${pad(currentSpread)} / ${pad(LAST_READING_SPREAD)}`
         : (viewWidth < 880 ? "Cover view" : "Click book to open");
       toggleBookButton.textContent = readingOpen ? "Close book" : "Open book";
       toggleBookButton.setAttribute("aria-pressed", String(readingOpen));
@@ -6107,40 +6192,58 @@
       );
 
       if (announce && activeBook && readingOpen) {
-        liveRegion.textContent = `Page ${currentSpread + 1} of ${SPREAD_COUNT}: ${labels[currentSpread]}.`;
+        liveRegion.textContent = `Page ${currentSpread} of ${LAST_READING_SPREAD}: ${labels[currentSpread]}.`;
       }
     }
 
     function setReadingOpen(open, announce = true) {
-      if (mode !== "detail" || readingOpen === open) return;
-      if (open && viewWidth < 880) return;
-      cancelPageDrag();
-      readingOpen = open;
-      audio.playCue(readingOpen ? "open" : "close");
-      if (!readingOpen) currentSpread = 0;
-      canvas.classList.remove("has-page-hover", "has-closed-book-hover");
-      updatePageControls(false);
-      pointerDirty = true;
-
-      if (announce && activeBook) {
-        liveRegion.textContent = readingOpen
-          ? `${activeBook.data.title} opened to its title page. Drag a page horizontally or use the arrow controls to read.`
-          : `${activeBook.data.title} closed. Drag the cover, click the book, or use Open book to begin reading.`;
+      if (open) {
+        finishCoverOpening();
+      } else {
+        finishCoverClosing();
       }
-      requestFrame();
     }
 
     function turnPage(direction) {
       if (mode !== "detail" || !readingOpen) return;
       const nextSpread = clamp(
         currentSpread + direction,
-        0,
-        SPREAD_COUNT - 1
+        FIRST_READING_SPREAD,
+        LAST_READING_SPREAD
       );
       if (nextSpread === currentSpread) return;
       currentSpread = nextSpread;
       audio.playCue("page", { rate: direction > 0 ? 1 : 0.93 });
       updatePageControls(true);
+      requestFrame();
+    }
+
+    // The cover opens, then the reader lands on the title page: the opening
+    // turn is the transition from the closed book (spread 0) to spread 1.
+    function finishCoverOpening() {
+      cancelPageDrag();
+      readingOpen = true;
+      currentSpread = FIRST_READING_SPREAD;
+      audio.playCue("open");
+      updatePageControls(false);
+      pointerDirty = true;
+      if (activeBook) {
+        liveRegion.textContent = `${activeBook.data.title} opened to its title page. Drag a page horizontally or use the arrow controls to read.`;
+      }
+      requestFrame();
+    }
+
+    // Closing the book returns to the closed cover: the reverse of opening.
+    function finishCoverClosing() {
+      cancelPageDrag();
+      readingOpen = false;
+      currentSpread = 0;
+      audio.playCue("close");
+      updatePageControls(false);
+      pointerDirty = true;
+      if (activeBook) {
+        liveRegion.textContent = `${activeBook.data.title} closed. Drag the cover, click the book, or use Open book to begin reading.`;
+      }
       requestFrame();
     }
 
@@ -6592,9 +6695,9 @@
       }
       resetPageDrag();
       if (shouldCloseCover) {
-        setReadingOpen(false);
+        finishCoverClosing();
       } else if (shouldOpenCover) {
-        setReadingOpen(true);
+        finishCoverOpening();
       } else if (shouldTurnPage) {
         turnPage(turnDirection);
       } else {
@@ -6759,8 +6862,8 @@
         if (pageDrag.direction === 0 && horizontalDistance >= 6) {
           const direction = deltaX < 0 ? 1 : -1;
           const directionAvailable = direction > 0
-            ? currentSpread < SPREAD_COUNT - 1
-            : currentSpread > 0;
+            ? currentSpread < LAST_READING_SPREAD
+            : currentSpread > FIRST_READING_SPREAD;
           pageDrag.direction = directionAvailable ? direction : 0;
         }
 
@@ -6807,7 +6910,7 @@
       } else if (shouldClickOpen) {
         resetPageDrag();
         detailPress.allowClick = false;
-        setReadingOpen(true);
+        finishCoverOpening();
       } else {
         if (dragKind === "cover-open") {
           detailPress.allowClick = false;
@@ -6870,7 +6973,7 @@
         setPointerFromEvent(event);
         if (!activeBookAtPointer()) return;
         event.preventDefault();
-        setReadingOpen(true);
+        finishCoverOpening();
         return;
       }
       if (mode !== "hero" || event.button !== 0) return;
@@ -7401,7 +7504,7 @@
       if (event.key === "Escape" && mode === "detail") {
         event.preventDefault();
         if (readingOpen) {
-          setReadingOpen(false);
+          finishCoverClosing();
         } else {
           closeDetail();
         }
@@ -7416,7 +7519,7 @@
           return;
         } else if (mode === "detail" && !readingOpen && viewWidth >= 880) {
           event.preventDefault();
-          setReadingOpen(true);
+          finishCoverOpening();
           return;
         }
       }
@@ -7825,10 +7928,10 @@
       toggleBookButton.addEventListener("click", () => {
         if (readingOpen) {
           // When book is open and "Close book" is clicked, close the book AND return to shelf
-          setReadingOpen(false);
+          finishCoverClosing();
           closeDetail();
         } else {
-          setReadingOpen(true);
+          finishCoverOpening();
         }
       });
       previousPageButton.addEventListener("click", () => turnPage(-1));
