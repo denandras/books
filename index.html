@@ -7722,6 +7722,11 @@
     }
 
     function onKeyDown(event) {
+      // The lending toggle is a real button: let its native Enter/Space
+      // activation happen instead of the shelf-wide Enter shortcut.
+      const activatesFilterToggle = event.target instanceof HTMLElement
+        && Boolean(event.target.closest("#filter-lendable"));
+
       // Escape: if book is open (reading), close the book first, then close detail
       if (event.key === "Escape" && mode === "detail") {
         event.preventDefault();
@@ -7734,7 +7739,13 @@
       }
 
       // Enter: if in hero mode, open the selected book. If in detail but book not open, open it.
-      if ((event.key === "Enter" || event.key === " ") && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (
+        !activatesFilterToggle
+        && (event.key === "Enter" || event.key === " ")
+        && !event.metaKey
+        && !event.ctrlKey
+        && !event.altKey
+      ) {
         if (mode === "hero") {
           event.preventDefault();
           openDetail(inspectButton);
