@@ -2200,6 +2200,12 @@
     .marker {
       flex: 0 0 auto;
     }
+
+    @media (max-width: 880px) {
+      .filter-toggle {
+        min-height: 40px;
+      }
+    }
   </style>
   <script type="importmap">
     {
@@ -6123,8 +6129,9 @@
       lendingFilterOn = active;
       filterLendableButton.setAttribute("aria-pressed", active ? "true" : "false");
       if (active && !bookIsLendable(BOOKS[selectedIndex])) {
-        const target = findAdjacentLendable(selectedIndex, 1) >= 0
-          ? findAdjacentLendable(selectedIndex, 1)
+        const next = findAdjacentLendable(selectedIndex, 1);
+        const target = next >= 0
+          ? next
           : findAdjacentLendable(selectedIndex, -1);
         if (target >= 0) selectMarker(target, filterLendableButton);
       }
