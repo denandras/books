@@ -4040,34 +4040,134 @@
     // paper is one page, so a sheet's texture is that page in full — no
     // half-width split — and the camera simply frames the right-hand sheet.
 
+    const CHECKBOX_PREFIX_RE = /^\[([ xX])\]\s*/;
+
+    function runsToText(runs) {
+      return runs.map((run) => run.text).join("");
+    }
+
+    function trimRuns(runs) {
+      const out = runs.filter((run) => run.text.length > 0);
+      while (out.length && !out[0].text.trim()) out.shift();
+      while (out.length && !out[out.length - 1].text.trim()) out.pop();
+      if (out.length) {
+        out[0] = { ...out[0], text: out[0].text.replace(/^\s+/, "") };
+        const lastIndex = out.length - 1;
+        out[lastIndex] = {
+          ...out[lastIndex],
+          text: out[lastIndex].text.replace(/\s+$/, "")
+        };
+      }
+      return out.filter((run) => run.text.length > 0);
+    }
+
+    function dropRunPrefix(runs, count) {
+      let remaining = count;
+      const out = [];
+      runs.forEach((run) => {
+        if (remaining <= 0) {
+          out.push(run);
+        } else if (run.text.length <= remaining) {
+          remaining -= run.text.length;
+        } else {
+          out.push({ ...run, text: run.text.slice(remaining) });
+          remaining = 0;
+        }
+      });
+      return out;
+    }
+
+    // Text plus run-level emphasis of a node. Nested lists and pre blocks are
+    // skipped — they are collected as their own blocks — so a parent <li>
+    // never swallows its children's text.
+    function collectInlineRuns(node) {
+      const runs = [];
+      const push = (text, bold, italic) => {
+        if (!text) return;
+        const last = runs[runs.length - 1];
+        if (last && last.bold === bold && last.italic === italic) last.text += text;
+        else runs.push({ text, bold, italic });
+      };
+      const walk = (parent, bold, italic) => {
+        Array.from(parent.childNodes).forEach((child) => {
+          if (child.nodeType === Node.TEXT_NODE) {
+            push(child.textContent.replace(/\s+/g, " "), bold, italic);
+          } else if (child.nodeType === Node.ELEMENT_NODE) {
+            const tag = child.tagName;
+            if (tag === "UL" || tag === "OL" || tag === "PRE" ||
+                tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" ||
+                tag === "H5" || tag === "H6" ||
+                tag === "SCRIPT" || tag === "STYLE") {
+              return;
+            }
+            walk(
+              child,
+              bold || tag === "STRONG" || tag === "B",
+              italic || tag === "EM" || tag === "I"
+            );
+          }
+        });
+      };
+      walk(node, false, false);
+      return trimRuns(runs);
+    }
+
     function extractContentBlocks(html) {
       const container = document.createElement("div");
       container.innerHTML = html || "";
       const blocks = [];
 
+      const pushTextBlock = (type, node) => {
+        const runs = collectInlineRuns(node);
+        const text = runsToText(runs);
+        if (text) blocks.push({ type, text, runs });
+      };
+
+      // Every <li> becomes one block at its own depth, so nesting survives.
+      const collectList = (listEl, level) => {
+        Array.from(listEl.children).forEach((item) => {
+          if (item.tagName !== "LI") return;
+          let runs = collectInlineRuns(item);
+          let marker = "bullet";
+          const checkbox = runsToText(runs).match(CHECKBOX_PREFIX_RE);
+          if (checkbox) {
+            marker = checkbox[1] === " " ? "checkbox" : "checkbox-done";
+            runs = trimRuns(dropRunPrefix(runs, checkbox[0].length));
+          }
+          const text = runsToText(runs);
+          if (text) blocks.push({ type: "list", level, marker, text, runs });
+          Array.from(item.children).forEach((child) => {
+            const childTag = child.tagName;
+            if (childTag === "UL" || childTag === "OL") {
+              collectList(child, level + 1);
+            } else if (childTag === "H1" || childTag === "H2") {
+              pushTextBlock("heading-lg", child);
+            } else if (childTag === "H3" || childTag === "H4" ||
+                       childTag === "H5" || childTag === "H6") {
+              pushTextBlock("heading-sm", child);
+            }
+          });
+        });
+      };
+
       const walk = (node) => {
         if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
         const tag = node.tagName;
-        if (tag === "H1") {
-          const text = node.textContent.trim();
-          if (text) blocks.push({ type: "heading-lg", text });
-        } else if (tag === "H3" || node.classList.contains("book-section-title")) {
-          const text = node.textContent.trim();
-          if (text) blocks.push({ type: "heading-sm", text });
+        if (tag === "H1" || tag === "H2") {
+          pushTextBlock("heading-lg", node);
+        } else if (
+          tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6" ||
+          node.classList.contains("book-section-title")
+        ) {
+          pushTextBlock("heading-sm", node);
         } else if (tag === "BLOCKQUOTE") {
-          const text = node.textContent.trim();
-          if (text) blocks.push({ type: "quote", text });
+          pushTextBlock("quote", node);
         } else if (tag === "UL" || tag === "OL") {
-          Array.from(node.querySelectorAll("li")).forEach((li) => {
-            const text = li.textContent.trim();
-            if (text) blocks.push({ type: "list", text });
-          });
+          collectList(node, 0);
         } else if (tag === "P") {
-          const text = node.textContent.trim();
-          if (text) blocks.push({ type: "paragraph", text });
+          pushTextBlock("paragraph", node);
         } else if (tag === "PRE") {
-          const text = node.textContent.trim();
-          if (text) blocks.push({ type: "code", text });
+          pushTextBlock("code", node);
         } else {
           Array.from(node.children).forEach(walk);
         }
@@ -4077,21 +4177,37 @@
       return blocks;
     }
 
-    function getContentBlockFont(type) {
+    const CONTENT_SERIF_FAMILY = '"Iowan Old Style", Baskerville, Georgia, serif';
+    const CONTENT_SANS_FAMILY = 'Inter, "Helvetica Neue", Arial, sans-serif';
+
+    function getContentBlockTypography(type) {
       switch (type) {
         case "heading-sm":
-          return '600 15px "Iowan Old Style", Baskerville, Georgia, serif';
+          return { size: 15, weight: 600, italic: false, serif: true };
         case "heading-lg":
-          return '600 18px "Iowan Old Style", Baskerville, Georgia, serif';
+          return { size: 18, weight: 600, italic: false, serif: true };
         case "quote":
-          return 'italic 400 16px "Iowan Old Style", Baskerville, Georgia, serif';
+          return { size: 16, weight: 400, italic: true, serif: true };
         case "code":
-          return '400 11px Inter, "Helvetica Neue", Arial, sans-serif';
+          return { size: 11, weight: 400, italic: false, serif: false };
         case "list":
         case "paragraph":
         default:
-          return '400 15px "Iowan Old Style", Baskerville, Georgia, serif';
+          return { size: 15, weight: 400, italic: false, serif: true };
       }
+    }
+
+    // Font for one block, or for one emphasis run inside it.
+    function getContentRunFont(type, run) {
+      const typography = getContentBlockTypography(type);
+      const weight = run && run.bold ? 700 : typography.weight;
+      const italic = typography.italic || Boolean(run && run.italic);
+      const family = typography.serif ? CONTENT_SERIF_FAMILY : CONTENT_SANS_FAMILY;
+      return `${italic ? "italic " : ""}${weight} ${typography.size}px ${family}`;
+    }
+
+    function getContentBlockFont(type) {
+      return getContentRunFont(type, null);
     }
 
     function getContentBlockLineHeight(type) {
@@ -4104,37 +4220,77 @@
       }
     }
 
-    function getContentBlockIndent(type) {
-      switch (type) {
+    function getContentBlockIndent(block) {
+      switch (block.type) {
         case "quote": return 18;
-        case "list": return 18;
+        case "list": return 18 + Math.max(0, block.level || 0) * 16;
         case "code": return 10;
         default: return 0;
       }
     }
 
-    function wrapTextToWidth(ctx, text, maxWidth) {
-      const words = String(text).split(/\s+/).filter(Boolean);
+    // Wrap runs (text + emphasis) to the given width, keeping one segment per
+    // style so the painter can draw bold/italic spans.
+    function wrapRunsToLines(ctx, type, runs, maxWidth) {
+      const tokens = [];
+      runs.forEach((run) => {
+        String(run.text).split(/(\s+)/).forEach((part) => {
+          if (!part) return;
+          if (/^\s+$/.test(part)) {
+            if (tokens.length && !tokens[tokens.length - 1].space) tokens.push({ space: true });
+          } else {
+            tokens.push({ text: part, bold: run.bold, italic: run.italic });
+          }
+        });
+      });
+
       const lines = [];
-      let line = "";
-      for (const word of words) {
-        const candidate = line ? `${line} ${word}` : word;
-        if (line && ctx.measureText(candidate).width > maxWidth) {
-          lines.push(line);
-          line = word;
-        } else {
-          line = candidate;
+      let segments = [];
+      let lineWidth = 0;
+      const flush = () => {
+        if (segments.length) {
+          lines.push({ text: segments.map((seg) => seg.text).join(""), runs: segments });
         }
-      }
-      if (line) lines.push(line);
+        segments = [];
+        lineWidth = 0;
+      };
+
+      tokens.forEach((token) => {
+        if (token.space) {
+          if (!segments.length) return;
+          const last = segments[segments.length - 1];
+          ctx.font = getContentRunFont(type, last);
+          const spaceWidth = ctx.measureText(" ").width;
+          if (lineWidth + spaceWidth > maxWidth) {
+            flush();
+            return;
+          }
+          last.text += " ";
+          lineWidth += spaceWidth;
+          return;
+        }
+        ctx.font = getContentRunFont(type, token);
+        const wordWidth = ctx.measureText(token.text).width;
+        if (segments.length && lineWidth + wordWidth > maxWidth) flush();
+        const last = segments[segments.length - 1];
+        if (last && last.bold === token.bold && last.italic === token.italic) {
+          last.text += token.text;
+        } else {
+          segments.push({ text: token.text, bold: token.bold, italic: token.italic });
+        }
+        lineWidth += wordWidth;
+      });
+      flush();
       return lines;
     }
 
     function measureContentBlock(ctx, block) {
-      ctx.font = getContentBlockFont(block.type);
+      const indent = getContentBlockIndent(block);
+      const runs = block.runs && block.runs.length
+        ? block.runs
+        : [{ text: block.text || "", bold: false, italic: false }];
       ctx.letterSpacing = "0px";
-      const indent = getContentBlockIndent(block.type);
-      const lines = wrapTextToWidth(ctx, block.text, CONTENT_MAX_WIDTH - indent);
+      const lines = wrapRunsToLines(ctx, block.type, runs, CONTENT_MAX_WIDTH - indent);
       const lineHeight = getContentBlockLineHeight(block.type);
       const spaceBefore = block.type === "heading-sm" || block.type === "heading-lg"
         ? 16
@@ -4142,6 +4298,7 @@
       const spaceAfter = block.type === "quote" ? 12 : 4;
       return {
         ...block,
+        runs,
         lines,
         lineHeight,
         indent,
@@ -4246,6 +4403,44 @@
       return pages;
     }
 
+    function drawListMarker(ctx, block, lineY, accent) {
+      const x = CONTENT_MARGIN_X + block.indent - 14;
+      ctx.save();
+      ctx.fillStyle = accent;
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = 0.85;
+      if (block.marker === "checkbox" || block.marker === "checkbox-done") {
+        const size = 7;
+        const top = lineY - 9;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(x, top, size, size);
+        if (block.marker === "checkbox-done") {
+          ctx.beginPath();
+          ctx.moveTo(x, top + size * 0.55);
+          ctx.lineTo(x + size * 0.35, top + size - 1);
+          ctx.lineTo(x + size, top + 1);
+          ctx.stroke();
+        }
+      } else {
+        ctx.beginPath();
+        ctx.arc(x + 2, lineY - 4, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawContentLine(ctx, block, line, x, y) {
+      const segments = line.runs && line.runs.length ? line.runs : [{ text: line.text }];
+      let cursor = x;
+      segments.forEach((segment) => {
+        if (!segment.text) return;
+        ctx.font = getContentRunFont(block.type, segment);
+        ctx.fillText(segment.text, cursor, y);
+        cursor += ctx.measureText(segment.text).width;
+      });
+      ctx.font = getContentBlockFont(block.type);
+    }
+
     function drawContentPage(ctx, blocks, ink, accent) {
       ctx.fillStyle = ink;
       ctx.strokeStyle = ink;
@@ -4259,7 +4454,7 @@
       ctx.clip();
 
       blocks.forEach((block) => {
-        const indent = getContentBlockIndent(block.type);
+        const indent = getContentBlockIndent(block);
         const lineHeight = block.lineHeight;
         const textX = CONTENT_MARGIN_X + indent;
 
@@ -4300,17 +4495,11 @@
 
         block.lines.forEach((line, lineIndex) => {
           const lineY = y + lineIndex * lineHeight;
-          if (block.type === "list") {
-            ctx.save();
-            ctx.fillStyle = accent;
-            ctx.globalAlpha = 0.8;
-            ctx.beginPath();
-            ctx.arc(CONTENT_MARGIN_X + 4, lineY - 4, 1.8, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
+          if (block.type === "list" && lineIndex === 0 && !block.isContinuation) {
+            drawListMarker(ctx, block, lineY, accent);
             ctx.fillStyle = ink;
           }
-          ctx.fillText(line, textX, lineY);
+          drawContentLine(ctx, block, line, textX, lineY);
         });
 
         y += block.lines.length * lineHeight + (block.type === "quote" ? 12 : 4);

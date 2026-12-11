@@ -46,13 +46,70 @@ SECTION_LABELS = {
 }
 
 
-def _preprocess_wikilinks(md_text):
-    """Convert Obsidian [[wikilinks]] to HTML spans before markdown processing."""
-    def replacer(m):
-        target = m.group(1)
-        alias = m.group(2) if m.group(2) else target
-        return f'<span class="wikilink">{html_lib.escape(alias)}</span>'
-    return re.sub(r'\[\[([^\]|]+)(?:\|([^\]]+))?\]\]', replacer, md_text)
+_WIKILINK_RE = re.compile(r'!?\[\[([^\[\]]+?)\]\]')
+_WIKILINK_TOKEN_RE = re.compile(r'⟦WIKI(\d+)⟧')
+
+
+def _preprocess_wikilinks(md_text, targets=None):
+    """Lift Obsidian [[wikilinks]] / ![[embeds]] out to placeholder tokens.
+
+    Returns (text_with_tokens, targets). Tokens let the other pre-processors
+    escape their own text without escaping HTML we generated ourselves; see
+    _preprocess_obsidian_syntax for the restore step.
+    """
+    if targets is None:
+        targets = []
+
+    def stash(m):
+        alias = m.group(1)
+        label = alias.split("|", 1)[1] if "|" in alias else alias
+        targets.append(label.strip() or alias.strip())
+        return f'⟦WIKI{len(targets) - 1}⟧'
+
+    return _WIKILINK_RE.sub(stash, md_text), targets
+
+
+def _restore_wikilinks(md_text, targets):
+    """Turn wikilink placeholder tokens into span HTML (never escaped again)."""
+    def restore(m):
+        idx = int(m.group(1))
+        label = targets[idx] if idx < len(targets) else ""
+        return f'<span class="wikilink">{html_lib.escape(label)}</span>'
+
+    return _WIKILINK_TOKEN_RE.sub(restore, md_text)
+
+
+def _preprocess_obsidian_syntax(md_text):
+    """Run the Obsidian pre-processors in an order that never escapes our HTML.
+
+    Wikilinks and transclusions are stashed as tokens first, so the inline-field
+    and idézet pre-processors can escape their own text while the generated
+    spans stay intact. Tokens are restored by _restore_wikilinks *after* the
+    markdown pass, so a wikilink that lands inside a code block is still
+    rendered as a span (never as escaped tag text).
+
+    A transclusion (![[x]]) renders as the same plain wikilink span as [[x]]:
+    the reader shows the target name, never a stray "!" prefix.
+
+    Returns (text_with_tokens, targets).
+    """
+    md_text, targets = _preprocess_wikilinks(md_text)
+    md_text = _normalise_tab_lists(md_text)
+    md_text = _preprocess_inline_fields(md_text)
+    md_text = _preprocess_idezet_quotes(md_text)
+    return md_text, targets
+
+
+def _normalise_tab_lists(md_text):
+    """Turn tab-indented list items into space-indented ones.
+
+    Obsidian accepts tabs for list indentation, but Python-Markdown reads a
+    tab-indented line after a blank line as an indented code block, which turns
+    a real nested bullet into a <pre> block. Two spaces per tab is enough for
+    Markdown to see a list item again.
+    """
+    return re.sub(r'^(\t+)([-*+]\s)', lambda m: "  " * len(m.group(1)) + m.group(2),
+                  md_text, flags=re.MULTILINE)
 
 
 def _preprocess_inline_fields(md_text):
@@ -171,16 +228,17 @@ class BookMarkdownConverter:
         section_htmls = {}
         
         for section_key, label, content_md in sections_md:
-            if not content_md:
+            if not content_md and section_key is None:
                 continue
             
             # Preprocess Obsidian-specific syntax
-            content_md = _preprocess_wikilinks(content_md)
-            content_md = _preprocess_inline_fields(content_md)
-            content_md = _preprocess_idezet_quotes(content_md)
+            content_md, wiki_targets = _preprocess_obsidian_syntax(content_md)
             
             # Convert to HTML
             section_html = _markdown_to_clean_html(content_md)
+            # Restore wikilink tokens after markdown so generated spans are
+            # never escaped by the converter.
+            section_html = _restore_wikilinks(section_html, wiki_targets)
             
             if section_key is None:
                 # Preamble — wrap without a data-section attribute
