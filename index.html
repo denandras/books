@@ -2179,6 +2179,27 @@
     .marker.is-dimmed:hover::before {
       background: color-mix(in srgb, var(--ink) 35%, transparent);
     }
+
+    /* With a full authenticated shelf (60 books) the marker rail must stay
+       inside its column so the filter control above it is never pushed
+       off-screen; it scrolls horizontally and follows the selection. */
+    .index-nav {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .markers {
+      width: 100%;
+      max-width: min(600px, 100%, calc(100vw - 40px));
+      overflow-x: auto;
+      justify-content: flex-end;
+      justify-content: safe flex-end;
+      scrollbar-width: thin;
+    }
+
+    .marker {
+      flex: 0 0 auto;
+    }
   </style>
   <script type="importmap">
     {
@@ -6071,6 +6092,18 @@
       lendingNoticeTimer = window.setTimeout(updateLendingStatus, 2800);
     }
 
+    function revealMarkerInRail(markerIndex) {
+      const marker = markers.children[markerIndex];
+      if (!marker) return;
+      const box = marker.getBoundingClientRect();
+      const rail = markers.getBoundingClientRect();
+      if (box.left < rail.left) {
+        markers.scrollLeft -= rail.left - box.left;
+      } else if (box.right > rail.right) {
+        markers.scrollLeft += box.right - rail.right;
+      }
+    }
+
     function syncMarkerFilterState() {
       [...markers.children].forEach((marker, markerIndex) => {
         const dimmed = bookIsDimmed(markerIndex);
@@ -6082,6 +6115,7 @@
             ? 0
             : -1;
       });
+      revealMarkerInRail(selectedIndex);
     }
 
     function setLendingFilter(active) {
@@ -6243,6 +6277,7 @@
         marker.setAttribute("aria-selected", current ? "true" : "false");
         marker.tabIndex = current && !dimmed ? 0 : -1;
       });
+      revealMarkerInRail(selectedIndex);
 
       if (announce) {
         liveRegion.textContent = `Selected book ${selectedIndex + 1} of ${BOOKS.length}: ${book.title}.`;
