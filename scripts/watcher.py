@@ -167,14 +167,59 @@ def extract_published(fm):
     return False
 
 
+def _status_items(fm):
+    """Normalise the `status` frontmatter into lowercase, trimmed items.
+
+    Handles the three shapes that occur in the vault:
+      - YAML list        status: ["have read", "lent"]
+      - bare string      status: reading
+      - missing key      (no status at all) -> no items
+    Comma-joined entries ("lent, have read") are split into separate items so
+    each status is matched on its own. Comparison is always on the WHOLE
+    normalised item, never a substring: "to read" must not read as "have read".
+    """
+    status = fm.get("status")
+    if status is None:
+        return []
+    raw = status if isinstance(status, (list, tuple)) else [status]
+    items = []
+    for entry in raw:
+        for part in str(entry).split(","):
+            part = part.strip().lower()
+            if part:
+                items.append(part)
+    return items
+
+
 def extract_lent(fm):
     """Extract lent boolean from status field (contains 'lent')."""
-    status = fm.get("status", "")
-    if isinstance(status, list):
-        return "lent" in [s.strip().lower() for s in status]
-    elif isinstance(status, str):
-        return "lent" in status.lower()
-    return False
+    return "lent" in _status_items(fm)
+
+
+def extract_read(fm):
+    """Extract read boolean: status contains the whole value 'have read'."""
+    return "have read" in _status_items(fm)
+
+
+def extract_reading(fm):
+    """Extract reading boolean: status contains 'started' or 'reading'."""
+    items = _status_items(fm)
+    return "started" in items or "reading" in items
+
+
+def extract_to_read(fm):
+    """Extract to_read boolean: status contains the whole value 'to read'."""
+    return "to read" in _status_items(fm)
+
+
+def extract_lendable(fm, lent=None):
+    """Derived lendability: the owner has READ it and it is not currently out.
+
+    Stored explicitly in the data so the frontend never re-implements the rule.
+    """
+    if lent is None:
+        lent = extract_lent(fm)
+    return extract_read(fm) and not lent
 
 
 def extract_lent_to(fm):
@@ -323,6 +368,10 @@ def scan_vault(vault_path, covers_dir, skip_covers=False):
                 published = extract_published(fm)
                 lent = extract_lent(fm)
                 lent_to = extract_lent_to(fm)
+                read = extract_read(fm)
+                reading = extract_reading(fm)
+                to_read = extract_to_read(fm)
+                lendable = extract_lendable(fm, lent=lent)
                 book_id = slugify_filename(fname)
                 cover_url = fm.get("cover", "")
                 if isinstance(cover_url, list):
@@ -369,6 +418,10 @@ def scan_vault(vault_path, covers_dir, skip_covers=False):
                     "published": published,
                     "lent": lent,
                     "lent_to": lent_to,
+                    "read": read,
+                    "reading": reading,
+                    "to_read": to_read,
+                    "lendable": lendable,
                 }
 
                 print(f"  [{len(books)+1:3d}] {title[:50]:50s} cover={status}")
@@ -404,7 +457,22 @@ def generate_books_json(books, output_file, private_output_file):
         if b["published"]:
             continue
         private_meta.append(
-            {k: b[k] for k in ("id", "title", "author", "cover", "published", "lent", "lent_to")}
+            {
+                k: b[k]
+                for k in (
+                    "id",
+                    "title",
+                    "author",
+                    "cover",
+                    "published",
+                    "lent",
+                    "lent_to",
+                    "read",
+                    "reading",
+                    "to_read",
+                    "lendable",
+                )
+            }
         )
 
     os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
@@ -450,6 +518,10 @@ def print_summary(books, skipped):
     """Print summary statistics."""
     published = sum(1 for b in books if b["published"])
     unpublished = len(books) - published
+    read = sum(1 for b in books if b["read"])
+    reading = sum(1 for b in books if b["reading"])
+    to_read = sum(1 for b in books if b["to_read"])
+    lendable = sum(1 for b in books if b["lendable"])
     lent = sum(1 for b in books if b["lent"])
     lent_named = sum(1 for b in books if b.get("lent_to"))
 
@@ -457,6 +529,10 @@ def print_summary(books, skipped):
     print(f"  Total books:    {len(books)}")
     print(f"  Published:      {published}")
     print(f"  Unpublished:    {unpublished}")
+    print(f"  Read:           {read}")
+    print(f"  Reading:        {reading}")
+    print(f"  To read:        {to_read}")
+    print(f"  Lendable:       {lendable}")
     print(f"  Lent:           {lent} ({lent_named} with name)")
     print(f"  Skipped (not books): {skipped}")
     print(f"  Updated:        {datetime.now().isoformat()}")
