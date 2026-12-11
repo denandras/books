@@ -96,6 +96,10 @@ def _preprocess_obsidian_syntax(md_text):
     md_text, targets = _preprocess_wikilinks(md_text)
     md_text = _normalise_tab_lists(md_text)
     md_text = _preprocess_inline_fields(md_text)
+    # A line that holds nothing but a wikilink/transclusion is its own line in
+    # the note; keep it its own paragraph instead of letting it merge with the
+    # next line.
+    md_text = re.sub(r'^(⟦WIKI\d+⟧)\s*$', r'\1\n', md_text, flags=re.MULTILINE)
     md_text = _preprocess_idezet_quotes(md_text)
     return md_text, targets
 
@@ -113,11 +117,17 @@ def _normalise_tab_lists(md_text):
 
 
 def _preprocess_inline_fields(md_text):
-    """Convert key:: value lines to styled spans."""
+    """Convert key:: value lines to styled spans.
+
+    Each inline field is a line of its own in the note, so the span keeps a
+    blank line before the next line: Markdown would otherwise glue consecutive
+    lines (and the transclusion that usually follows) into one run-on
+    paragraph, which is not what the note says.
+    """
     def replacer(m):
         key = html_lib.escape(m.group(1))
         value = html_lib.escape(m.group(2))
-        return f'<span class="inline-field"><b>{key}</b>: {value}</span>'
+        return f'<span class="inline-field"><b>{key}</b>: {value}</span>\n'
     return re.sub(r'^(\w+)::\s*(.+)$', replacer, md_text, flags=re.MULTILINE)
 
 
