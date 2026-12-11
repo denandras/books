@@ -2131,6 +2131,54 @@
       color: var(--ink);
       border-color: var(--ink);
     }
+
+    /* Lending filter — inline shelf control above the book index. */
+    .filter-toggle {
+      min-height: 32px;
+      padding: 0 14px;
+    }
+
+    .filter-toggle[aria-pressed="true"] {
+      color: var(--paper);
+      border-color: var(--ink);
+      background: var(--ink);
+    }
+
+    .filter-toggle[aria-pressed="true"]:hover {
+      color: var(--paper);
+      border-color: var(--ink);
+      background: var(--ink);
+    }
+
+    .shelf-status {
+      margin: 0;
+      color: var(--ink-soft);
+      font-family: var(--mono);
+      font-size: 0.58rem;
+      letter-spacing: 0.12em;
+      line-height: 1.4;
+      text-align: right;
+      text-transform: uppercase;
+    }
+
+    .shelf-status[data-kind="notice"] {
+      color: var(--ink);
+      letter-spacing: 0.02em;
+      text-transform: none;
+    }
+
+    .marker.is-dimmed {
+      cursor: default;
+    }
+
+    .marker.is-dimmed::before {
+      opacity: 0.15;
+    }
+
+    .marker.is-dimmed[aria-current="true"]::before,
+    .marker.is-dimmed:hover::before {
+      background: color-mix(in srgb, var(--ink) 35%, transparent);
+    }
   </style>
   <script type="importmap">
     {
@@ -2254,6 +2302,8 @@
       </div>
 
       <nav class="index-nav" aria-label="Book index">
+        <button class="text-button filter-toggle" id="filter-lendable" type="button" aria-pressed="false">Kölcsönözhető</button>
+        <p class="shelf-status" id="shelf-status" hidden aria-live="polite"></p>
         <div class="markers" id="markers" role="tablist" aria-label="Choose a book"></div>
         <p class="microcopy">Wheel · arrows · select</p>
       </nav>
@@ -2291,9 +2341,9 @@
           <dt>Motif</dt>
           <dd id="detail-motif"></dd>
         </div>
-        <div id="detail-lent-wrap" hidden>
-          <dt>Lent to</dt>
-          <dd id="detail-lent-to"></dd>
+        <div id="detail-lending-wrap" hidden>
+          <dt>Kölcsönzés</dt>
+          <dd id="detail-lending"></dd>
         </div>
       </dl>
       <p class="detail-deck" id="detail-deck"></p>
@@ -2696,6 +2746,8 @@
         cover: raw.cover ? S3_BOOKS_BASE + raw.cover : raw.cover,
         content: raw.content || "",
         published: raw.published || false,
+        read: raw.read === true,
+        lendable: raw.lendable === true,
         lent: raw.lent || false,
         lentTo: raw.lent_to || "",
         // Engine fields
@@ -2996,6 +3048,8 @@
       }
 
       updateSelection(0, true);
+      syncMarkerFilterState();
+      updateLendingStatus();
       requestFrame();
     }
 
@@ -3032,8 +3086,10 @@
     const detailFormat = document.querySelector("#detail-format");
     const detailTheme = document.querySelector("#detail-theme");
     const detailMotif = document.querySelector("#detail-motif");
-    const detailLentWrap = document.querySelector("#detail-lent-wrap");
-    const detailLentTo = document.querySelector("#detail-lent-to");
+    const detailLendingWrap = document.querySelector("#detail-lending-wrap");
+    const detailLending = document.querySelector("#detail-lending");
+    const filterLendableButton = document.querySelector("#filter-lendable");
+    const shelfStatus = document.querySelector("#shelf-status");
     const liveRegion = document.querySelector("#live-region");
     const pointerLabel = document.querySelector("#pointer-label");
     const pointerLabelIndex = document.querySelector("#pointer-label-index");
@@ -3288,6 +3344,8 @@
     let detailSafeWidth = viewWidth * 0.6;
     let themeInitialized = false;
     let themeMoving = false;
+    let lendingFilterOn = false;
+    let lendingNoticeTimer = 0;
 
     const roomMaterials = {
       floor: null,
@@ -5969,6 +6027,84 @@
       scene.add(dust);
     }
 
+    const LENDING_DIM_OPACITY = 0.15;
+
+    function bookIsLendable(book) {
+      return book?.lendable === true;
+    }
+
+    function bookIsDimmed(index) {
+      return lendingFilterOn && !bookIsLendable(BOOKS[index]);
+    }
+
+    function findAdjacentLendable(startIndex, direction) {
+      for (let step = 1; step <= BOOKS.length; step += 1) {
+        const index = mod(startIndex + direction * step, BOOKS.length);
+        if (bookIsLendable(BOOKS[index])) return index;
+      }
+      return -1;
+    }
+
+    function updateLendingStatus() {
+      window.clearTimeout(lendingNoticeTimer);
+      lendingNoticeTimer = 0;
+      if (!lendingFilterOn) {
+        shelfStatus.hidden = true;
+        shelfStatus.textContent = "";
+        delete shelfStatus.dataset.kind;
+        return;
+      }
+      const count = BOOKS.filter(bookIsLendable).length;
+      shelfStatus.hidden = false;
+      delete shelfStatus.dataset.kind;
+      shelfStatus.textContent = count === 0
+        ? "Nincs kölcsönözhető könyv"
+        : `${count} kölcsönözhető könyv`;
+    }
+
+    function showLendingNotice(text) {
+      if (!lendingFilterOn) return;
+      window.clearTimeout(lendingNoticeTimer);
+      shelfStatus.hidden = false;
+      shelfStatus.dataset.kind = "notice";
+      shelfStatus.textContent = text;
+      lendingNoticeTimer = window.setTimeout(updateLendingStatus, 2800);
+    }
+
+    function syncMarkerFilterState() {
+      [...markers.children].forEach((marker, markerIndex) => {
+        const dimmed = bookIsDimmed(markerIndex);
+        marker.classList.toggle("is-dimmed", dimmed);
+        marker.setAttribute("aria-disabled", dimmed ? "true" : "false");
+        marker.tabIndex = dimmed
+          ? -1
+          : markerIndex === selectedIndex
+            ? 0
+            : -1;
+      });
+    }
+
+    function setLendingFilter(active) {
+      if (lendingFilterOn === active) return;
+      lendingFilterOn = active;
+      filterLendableButton.setAttribute("aria-pressed", active ? "true" : "false");
+      if (active && !bookIsLendable(BOOKS[selectedIndex])) {
+        const target = findAdjacentLendable(selectedIndex, 1) >= 0
+          ? findAdjacentLendable(selectedIndex, 1)
+          : findAdjacentLendable(selectedIndex, -1);
+        if (target >= 0) selectMarker(target, filterLendableButton);
+      }
+      updateLendingStatus();
+      syncMarkerFilterState();
+      const count = BOOKS.filter(bookIsLendable).length;
+      liveRegion.textContent = active
+        ? count === 0
+          ? "Nincs kölcsönözhető könyv."
+          : `${count} kölcsönözhető könyv.`
+        : "Kölcsönözhető szűrő kikapcsolva.";
+      requestFrame();
+    }
+
     function buildMarkers() {
       BOOKS.forEach((book, index) => {
         const button = document.createElement("button");
@@ -5978,7 +6114,13 @@
         button.setAttribute("aria-label", `Select book ${index + 1}: ${book.title}`);
         button.setAttribute("aria-current", index === 0 ? "true" : "false");
         button.setAttribute("aria-selected", index === 0 ? "true" : "false");
-        button.addEventListener("click", () => selectMarker(index, button));
+        button.addEventListener("click", () => {
+          if (bookIsDimmed(index)) {
+            showLendingNotice(`${book.title} nem kölcsönözhető.`);
+            return;
+          }
+          selectMarker(index, button);
+        });
         markers.append(button);
       });
     }
@@ -6094,9 +6236,12 @@
 
       [...markers.children].forEach((marker, markerIndex) => {
         const current = markerIndex === selectedIndex;
+        const dimmed = bookIsDimmed(markerIndex);
+        marker.classList.toggle("is-dimmed", dimmed);
+        marker.setAttribute("aria-disabled", dimmed ? "true" : "false");
         marker.setAttribute("aria-current", current ? "true" : "false");
         marker.setAttribute("aria-selected", current ? "true" : "false");
-        marker.tabIndex = current ? 0 : -1;
+        marker.tabIndex = current && !dimmed ? 0 : -1;
       });
 
       if (announce) {
@@ -6141,11 +6286,16 @@
       detailTheme.textContent = book.theme;
       detailMotif.textContent = book.motif;
       if (book.lent) {
-        detailLentWrap.hidden = false;
-        detailLentTo.textContent = book.lentTo || "—";
+        detailLendingWrap.hidden = false;
+        detailLending.textContent = book.lentTo
+          ? `Kölcsönadva — ${book.lentTo}`
+          : "Kölcsönadva";
+      } else if (book.lendable) {
+        detailLendingWrap.hidden = false;
+        detailLending.textContent = "Kölcsönözhető";
       } else {
-        detailLentWrap.hidden = true;
-        detailLentTo.textContent = "";
+        detailLendingWrap.hidden = true;
+        detailLending.textContent = "";
       }
       // Reset scroll position to top
       detailPanel.scrollTop = 0;
@@ -6477,6 +6627,10 @@
 
     function selectMarker(index, origin) {
       if (mode !== "hero") return;
+      if (bookIsDimmed(index)) {
+        showLendingNotice(`${BOOKS[index].title} nem kölcsönözhető.`);
+        return;
+      }
       const rounded = Math.round(targetPosition);
       const current = mod(rounded, BOOKS.length);
       let delta = index - current;
@@ -6490,6 +6644,15 @@
 
     function navigate(direction, origin) {
       if (mode !== "hero") return;
+      if (lendingFilterOn) {
+        const target = findAdjacentLendable(selectedIndex, direction);
+        if (target < 0) {
+          showLendingNotice("Nincs kölcsönözhető könyv.");
+          return;
+        }
+        selectMarker(target, origin);
+        return;
+      }
       targetPosition = Math.round(targetPosition) + direction;
       focusReturnTarget = origin;
       updateSelection(mod(Math.round(targetPosition), BOOKS.length), true);
@@ -6530,13 +6693,13 @@
         pagePivot.position.z = pagePivot.userData.restZ;
         updateFlexiblePage(pagePivot, 0, 0, true);
       });
-      rig.opacity = opacity;
+      rig.opacity = opacity * (bookIsDimmed(index) ? LENDING_DIM_OPACITY : 1);
       rig.fadeMaterials.forEach((material) => {
-        material.opacity = opacity;
+        material.opacity = rig.opacity;
       });
       rig.contactShadow.visible = true;
-      rig.contactShadow.material.opacity = opacity * 0.24;
-      rig.hit.visible = opacity > 0.12;
+      rig.contactShadow.material.opacity = rig.opacity * 0.24;
+      rig.hit.visible = rig.opacity > 0.12 && !bookIsDimmed(index);
       rig.lastOffset = offset;
     }
 
@@ -6581,10 +6744,15 @@
       setHovered(bookIndexAtPointer());
     }
 
-    function bookIndexAtPointer() {
+    function rawBookIndexAtPointer() {
       raycaster.setFromCamera(pointer.ndc, camera);
       const hits = raycaster.intersectObjects(hitTargets, false);
       return hits.length ? hits[0].object.userData.index : -1;
+    }
+
+    function bookIndexAtPointer() {
+      const index = rawBookIndexAtPointer();
+      return bookIsDimmed(index) ? -1 : index;
     }
 
     function activeBookAtPointer() {
@@ -6974,9 +7142,13 @@
       }
       if (mode !== "hero" || event.button !== 0) return;
       setPointerFromEvent(event);
-      const clickedBookIndex = bookIndexAtPointer();
+      const clickedBookIndex = rawBookIndexAtPointer();
       if (clickedBookIndex < 0) return;
       event.preventDefault();
+      if (bookIsDimmed(clickedBookIndex)) {
+        showLendingNotice(`${BOOKS[clickedBookIndex].title} nem kölcsönözhető.`);
+        return;
+      }
       selectMarker(clickedBookIndex, canvas);
       openDetail(canvas);
     }
@@ -7037,6 +7209,10 @@
 
     function openDetail(origin = inspectButton) {
       if (mode !== "hero") return;
+      if (bookIsDimmed(selectedIndex)) {
+        showLendingNotice("Válassz kölcsönözhető könyvet.");
+        return;
+      }
       audio.playCue("select");
       mode = "opening";
       transitionTime = 0;
@@ -7289,7 +7465,7 @@
         }
 
         const nearest = mod(Math.round(position), BOOKS.length);
-        if (nearest !== selectedIndex) updateSelection(nearest, false);
+        if (!bookIsDimmed(nearest) && nearest !== selectedIndex) updateSelection(nearest, false);
       }
 
       bookRigs.forEach((rig, index) => {
@@ -7324,7 +7500,8 @@
         rig.root.scale.setScalar(nextScale);
 
         const fadeProgress = clamp((distance - 2.55) / 0.7, 0, 1);
-        const targetOpacity = 1 - smoothstep(fadeProgress);
+        const filterDim = bookIsDimmed(index) ? LENDING_DIM_OPACITY : 1;
+        const targetOpacity = (1 - smoothstep(fadeProgress)) * filterDim;
         rig.opacity = reducedMotion
           ? targetOpacity
           : damp(rig.opacity, targetOpacity, 18, delta);
@@ -7333,7 +7510,7 @@
         });
         rig.contactShadow.visible = true;
         rig.contactShadow.material.opacity = rig.opacity * 0.24;
-        rig.hit.visible = rig.opacity > 0.12;
+        rig.hit.visible = rig.opacity > 0.12 && !bookIsDimmed(index);
 
         const isHovered = hoveredIndex === index && mode === "hero";
         const hoverPreview = isHovered && !reducedMotion;
@@ -7926,6 +8103,7 @@
 
       previousButton.addEventListener("click", () => navigate(-1, previousButton));
       nextButton.addEventListener("click", () => navigate(1, nextButton));
+      filterLendableButton.addEventListener("click", () => setLendingFilter(!lendingFilterOn));
       inspectButton.addEventListener("click", () => openDetail(inspectButton));
       closeButton.addEventListener("click", closeDetail);
       toggleBookButton.addEventListener("click", () => {
