@@ -368,6 +368,11 @@ def scan_vault(vault_path, covers_dir, skip_covers=False):
                 published = extract_published(fm)
                 lent = extract_lent(fm)
                 lent_to = extract_lent_to(fm)
+                # A named borrower is a loan even when the status list forgot
+                # the `lent` item — otherwise the book shows as lendable while
+                # it sits at someone else's flat.
+                if lent_to:
+                    lent = True
                 read = extract_read(fm)
                 reading = extract_reading(fm)
                 to_read = extract_to_read(fm)

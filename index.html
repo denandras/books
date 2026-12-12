@@ -2201,6 +2201,223 @@
       flex: 0 0 auto;
     }
 
+    /* Lending UI — one obvious filter chip and one mark per book.
+       Everything here is fully opaque: the chip sits on the 3D scene and a
+       translucent control either disappears over a bright cover or reads as
+       disabled. */
+    .filter-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 34px;
+      padding: 0 6px 0 13px;
+      border: 1px solid var(--paper-pale);
+      border-radius: 999px;
+      background: var(--paper-pale);
+      color: var(--paper-deep);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+      font-weight: 600;
+      opacity: 1;
+      backdrop-filter: none;
+    }
+
+    .filter-toggle:hover {
+      border-color: var(--paper-pale);
+      background: var(--paper-pale);
+      color: var(--paper-deep);
+      transform: translateY(-1px);
+    }
+
+    .filter-toggle__mark {
+      width: 13px;
+      height: 13px;
+      flex: 0 0 auto;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.1;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .filter-toggle__label {
+      line-height: 1;
+    }
+
+    .filter-toggle__count {
+      min-width: 26px;
+      padding: 4px 7px;
+      border-radius: 999px;
+      background: var(--paper-deep);
+      color: var(--paper-pale);
+      font-size: 0.62rem;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      text-align: center;
+    }
+
+    .filter-toggle[aria-pressed="true"] {
+      border-color: var(--paper-pale);
+      background: var(--paper-deep);
+      color: var(--paper-pale);
+    }
+
+    .filter-toggle[aria-pressed="true"]:hover {
+      border-color: var(--paper-pale);
+      background: var(--paper-deep);
+      color: var(--paper-pale);
+    }
+
+    .filter-toggle[aria-pressed="true"] .filter-toggle__count {
+      background: var(--paper-pale);
+      color: var(--paper-deep);
+    }
+
+    /* Every book carries its lending mark in the index rail: a tick when it
+       can be borrowed, a dash when it cannot. */
+    .marker {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 26px;
+    }
+
+    .marker::before {
+      display: none;
+    }
+
+    .marker__mark,
+    .marker__mark svg {
+      display: block;
+      width: 15px;
+      height: 15px;
+    }
+
+    .marker__mark svg {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .marker[data-lendable="true"] {
+      color: var(--ink);
+    }
+
+    .marker[data-lendable="false"] {
+      color: var(--ink-soft);
+      opacity: 0.6;
+    }
+
+    .marker:hover {
+      opacity: 1;
+      color: var(--ink);
+    }
+
+    .marker[aria-current="true"] {
+      opacity: 1;
+      color: var(--ink);
+    }
+
+    .marker[aria-current="true"]::after {
+      position: absolute;
+      bottom: 1px;
+      left: 50%;
+      width: 15px;
+      height: 2px;
+      border-radius: 2px;
+      background: var(--accent);
+      content: "";
+      transform: translateX(-50%);
+    }
+
+    .marker.is-dimmed {
+      opacity: 0.28;
+      cursor: default;
+    }
+
+    .marker.is-dimmed:hover {
+      opacity: 0.28;
+    }
+
+    .selection__meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 22px;
+      margin: 10px 0 0;
+    }
+
+    .selection__meta .selection__note {
+      margin: 0;
+    }
+
+    .lending-badge {
+      display: inline-flex;
+      flex: 0 0 auto;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px 3px 8px;
+      border: 1px solid var(--paper-pale);
+      border-radius: 999px;
+      background: var(--paper-pale);
+      color: var(--paper-deep);
+      font-family: var(--mono);
+      font-size: 0.56rem;
+      letter-spacing: 0.1em;
+      line-height: 1.5;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .lending-badge svg {
+      width: 10px;
+      height: 10px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .lending-badge[data-state="no"] {
+      border-color: rgba(244, 238, 230, 0.35);
+      background: var(--paper-deep);
+      color: var(--ink-soft);
+    }
+
+    .lending-badge[data-state="lent"] {
+      border-color: var(--paper-deep);
+      background: var(--paper-deep);
+      color: var(--paper-pale);
+    }
+
+    .fallback-book__lending {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 12px;
+      font-family: var(--mono);
+      font-size: 0.56rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+
+    .fallback-book__lending svg {
+      width: 10px;
+      height: 10px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .fallback-book__lending[data-state="no"] {
+      opacity: 0.55;
+    }
+
     @media (max-width: 880px) {
       .filter-toggle {
         min-height: 40px;
@@ -2314,7 +2531,10 @@
         <span class="counter" id="counter">01 / 01</span>
         <div class="selection__copy">
           <h1 class="selection__title" id="selection-title"></h1>
-          <p class="selection__note" id="selection-note"></p>
+          <p class="selection__meta">
+            <span class="lending-badge" id="lending-badge" data-state="no" hidden></span>
+            <span class="selection__note" id="selection-note"></span>
+          </p>
         </div>
       </div>
 
@@ -2329,7 +2549,12 @@
       </div>
 
       <nav class="index-nav" aria-label="Book index">
-        <button class="text-button filter-toggle" id="filter-lendable" type="button" aria-pressed="false">Kölcsönözhető</button>
+        <button class="text-button filter-toggle" id="filter-lendable" type="button" aria-pressed="false"
+          title="Kölcsönözhető: elolvasott könyv, amely nincs kikölcsönözve.">
+          <svg class="filter-toggle__mark" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.4 3.3 3.3L13 4.5"></path></svg>
+          <span class="filter-toggle__label">Kölcsönözhető</span>
+          <span class="filter-toggle__count" id="filter-count">0</span>
+        </button>
         <p class="shelf-status" id="shelf-status" hidden aria-live="polite"></p>
         <div class="markers" id="markers" role="tablist" aria-label="Choose a book"></div>
         <p class="microcopy">Wheel · arrows · select</p>
@@ -3116,6 +3341,8 @@
     const detailLendingWrap = document.querySelector("#detail-lending-wrap");
     const detailLending = document.querySelector("#detail-lending");
     const filterLendableButton = document.querySelector("#filter-lendable");
+    const filterCount = document.querySelector("#filter-count");
+    const lendingBadge = document.querySelector("#lending-badge");
     const shelfStatus = document.querySelector("#shelf-status");
     const liveRegion = document.querySelector("#live-region");
     const pointerLabel = document.querySelector("#pointer-label");
@@ -6245,6 +6472,12 @@
 
     const LENDING_DIM_OPACITY = 0.15;
 
+    // Lending marks live in the index rail: a tick when the book can be
+    // borrowed, a dash when it cannot. The rule matches the vault notes —
+    // status "have read" and not currently lent out.
+    const LENDING_MARK_YES = '<span class="marker__mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m3 8.4 3.3 3.3L13 4.5"></path></svg></span>';
+    const LENDING_MARK_NO = '<span class="marker__mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 8h8"></path></svg></span>';
+
     function bookIsLendable(book) {
       return book?.lendable === true;
     }
@@ -6264,13 +6497,14 @@
     function updateLendingStatus() {
       window.clearTimeout(lendingNoticeTimer);
       lendingNoticeTimer = 0;
+      const count = BOOKS.filter(bookIsLendable).length;
+      if (filterCount) filterCount.textContent = String(count);
       if (!lendingFilterOn) {
         shelfStatus.hidden = true;
         shelfStatus.textContent = "";
         delete shelfStatus.dataset.kind;
         return;
       }
-      const count = BOOKS.filter(bookIsLendable).length;
       shelfStatus.hidden = false;
       delete shelfStatus.dataset.kind;
       shelfStatus.textContent = count === 0
@@ -6338,10 +6572,16 @@
     function buildMarkers() {
       BOOKS.forEach((book, index) => {
         const button = document.createElement("button");
+        const lendable = bookIsLendable(book);
         button.className = "marker";
         button.type = "button";
         button.role = "tab";
-        button.setAttribute("aria-label", `Select book ${index + 1}: ${book.title}`);
+        button.dataset.lendable = lendable ? "true" : "false";
+        button.innerHTML = lendable ? LENDING_MARK_YES : LENDING_MARK_NO;
+        button.setAttribute(
+          "aria-label",
+          `Select book ${index + 1}: ${book.title}${lendable ? " — kölcsönözhető" : " — nem kölcsönözhető"}`
+        );
         button.setAttribute("aria-current", index === 0 ? "true" : "false");
         button.setAttribute("aria-selected", index === 0 ? "true" : "false");
         button.addEventListener("click", () => {
@@ -6447,6 +6687,26 @@
       return themeMoving;
     }
 
+    function updateLendingBadge(book) {
+      if (!lendingBadge) return;
+      if (book.lent) {
+        lendingBadge.hidden = false;
+        lendingBadge.dataset.state = "lent";
+        lendingBadge.innerHTML = `${LENDING_MARK_NO}<span></span>`;
+        lendingBadge.lastChild.textContent = book.lentTo
+          ? `Kölcsönadva · ${book.lentTo}`
+          : "Kölcsönadva";
+      } else if (book.lendable) {
+        lendingBadge.hidden = false;
+        lendingBadge.dataset.state = "yes";
+        lendingBadge.innerHTML = `${LENDING_MARK_YES}<span>Kölcsönözhető</span>`;
+      } else {
+        lendingBadge.hidden = false;
+        lendingBadge.dataset.state = "no";
+        lendingBadge.innerHTML = `${LENDING_MARK_NO}<span>Nem kölcsönözhető</span>`;
+      }
+    }
+
     function updateSelection(index, announce = false) {
       const nextIndex = mod(index, BOOKS.length);
       if (nextIndex === selectedIndex && !announce) return;
@@ -6455,6 +6715,7 @@
       const book = BOOKS[selectedIndex];
       selectionTitle.textContent = book.title;
       selectionNote.textContent = book.author;
+      updateLendingBadge(book);
       counter.textContent = `${pad(selectedIndex + 1)} / ${pad(BOOKS.length)}`;
       paletteLabel.textContent = "";
       inspectButton.setAttribute("aria-label", `Open ${book.title}`);
@@ -6518,15 +6779,18 @@
       detailMotif.textContent = book.motif;
       if (book.lent) {
         detailLendingWrap.hidden = false;
+        detailLending.dataset.state = "lent";
         detailLending.textContent = book.lentTo
           ? `Kölcsönadva — ${book.lentTo}`
           : "Kölcsönadva";
       } else if (book.lendable) {
         detailLendingWrap.hidden = false;
+        detailLending.dataset.state = "yes";
         detailLending.textContent = "Kölcsönözhető";
       } else {
-        detailLendingWrap.hidden = true;
-        detailLending.textContent = "";
+        detailLendingWrap.hidden = false;
+        detailLending.dataset.state = "no";
+        detailLending.textContent = "Nem kölcsönözhető";
       }
       // Reset scroll position to top
       detailPanel.scrollTop = 0;
@@ -8412,12 +8676,18 @@
         if (!grid) return;
         const books = data.books || data;
         const visible = books.filter((b) => b.published !== false);
-        grid.innerHTML = visible.map((b) =>
-          `<article class="fallback-book">
-            <span>${b.author || ""}</span>
-            <strong>${b.title}</strong>
-          </article>`
-        ).join("");
+        const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+        grid.innerHTML = visible.map((b) => {
+          const p = BOOK_PALETTE[hashString(String(b.id || b.title || "")) % BOOK_PALETTE.length];
+          const mark = b.lendable
+            ? `<span class="fallback-book__lending" data-state="yes"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.4 3.3 3.3L13 4.5"></path></svg>Kölcsönözhető</span>`
+            : `<span class="fallback-book__lending" data-state="no"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"></path></svg>Nem kölcsönözhető</span>`;
+          return `<article class="fallback-book" style="--book-color:${p.color};--book-foil:${p.foil}">
+            <span>${esc(b.author)}</span>
+            <strong>${esc(b.title)}</strong>
+            ${mark}
+          </article>`;
+        }).join("");
       } catch (e) { /* silent — fallback is optional */ }
     })();
 
