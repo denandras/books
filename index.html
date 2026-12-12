@@ -6509,7 +6509,7 @@
       delete shelfStatus.dataset.kind;
       shelfStatus.textContent = count === 0
         ? "Nincs kölcsönözhető könyv"
-        : `${count} kölcsönözhető könyv`;
+        : "Csak kölcsönözhető könyvek";
     }
 
     function showLendingNotice(text) {
@@ -8504,6 +8504,7 @@
       addRoom();
       addLights();
       buildMarkers();
+      updateLendingStatus();
 
       // Build book rigs with per-book error isolation — if one book's texture
       // creation throws (e.g. canvas OOM on a low-memory device), skip it
