@@ -2333,12 +2333,12 @@
     }
 
     .marker.is-dimmed {
-      opacity: 0.28;
+      opacity: 0.38;
       cursor: default;
     }
 
     .marker.is-dimmed:hover {
-      opacity: 0.28;
+      opacity: 0.38;
     }
 
     .selection__meta {
@@ -2998,6 +2998,9 @@
         cover: raw.cover ? S3_BOOKS_BASE + raw.cover : raw.cover,
         content: raw.content || "",
         published: raw.published || false,
+        // A published book carries its note; an unpublished one is shown on
+        // the guest shelf as a locked spine (title/author/lending only).
+        locked: raw.published === false,
         read: raw.read === true,
         lendable: raw.lendable === true,
         lent: raw.lent || false,
@@ -3216,9 +3219,11 @@
     }
 
     function getVisibleBooks() {
-      let books = isAuthenticated
-        ? ALL_BOOKS
-        : ALL_BOOKS.filter((b) => b.published);
+      // The shelf is the physical shelf: every book in the vault, published
+      // or not. Unpublished ones are locked (note content needs the admin
+      // session), but their lending state is public — the whole point of the
+      // shelf is answering "what can I borrow?".
+      let books = ALL_BOOKS;
       // Cap on mobile to prevent GPU memory exhaustion
       if (viewWidth < 820 && books.length > MOBILE_BOOK_CAP) {
         books = books.slice(0, MOBILE_BOOK_CAP);
@@ -6714,7 +6719,9 @@
       selectedIndex = nextIndex;
       const book = BOOKS[selectedIndex];
       selectionTitle.textContent = book.title;
-      selectionNote.textContent = book.author;
+      selectionNote.textContent = book.locked
+        ? `${book.author} · privát jegyzet`
+        : book.author;
       updateLendingBadge(book);
       counter.textContent = `${pad(selectedIndex + 1)} / ${pad(BOOKS.length)}`;
       paletteLabel.textContent = "";
@@ -7704,6 +7711,11 @@
 
     function openDetail(origin = inspectButton) {
       if (mode !== "hero") return;
+      if (BOOKS[selectedIndex]?.locked) {
+        liveRegion.textContent = "Ez a könyv privát jegyzet — a tartalom megnyitásához jelentkezz be.";
+        showLogin();
+        return;
+      }
       if (bookIsDimmed(selectedIndex)) {
         showLendingNotice("Válassz kölcsönözhető könyvet.");
         return;
@@ -8369,9 +8381,14 @@
         } else {
           // Envelope form: { books: [...], private_meta: [...] }
           ALL_BOOKS = (rawData.books || []).map((raw, index) => mapBook(raw, index));
-          privateMetadataIds = (rawData.private_meta || [])
-            .map((b) => b.id)
-            .filter(Boolean);
+          const stubs = (rawData.private_meta || []).filter((b) => b && b.id);
+          privateMetadataIds = stubs.map((b) => b.id);
+          // Guests see the whole physical shelf; unpublished books appear as
+          // locked spines with their lending state, never their notes.
+          if (!isAuthenticated) {
+            const start = ALL_BOOKS.length;
+            ALL_BOOKS = ALL_BOOKS.concat(stubs.map((raw, i) => mapBook(raw, start + i)));
+          }
         }
         // Admin session: the login form decrypted data/books-private.json.enc
         // (WebCrypto, PBKDF2→AES-GCM) and handed the payload here via
