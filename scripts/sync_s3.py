@@ -40,7 +40,7 @@ S3_ENDPOINT = "http://127.0.0.1:9010"
 S3_ACCESS_KEY = "tb160cd7086"
 
 # MinIO data directory — files here block S3 writes to same key (AccessDenied)
-MINIO_DATA_DIR = "/mnt/tb2/tb1-data"
+MINIO_DATA_DIR = "/mnt/tb1/tb1-data"
 
 # Force single-PUT (put_object) for files under this size to avoid multipart
 # upload AccessDenied. MinIO's multipart completion can fail with AccessDenied
