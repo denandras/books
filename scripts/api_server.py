@@ -15,12 +15,12 @@ Endpoints:
 """
 
 import os
+import re
 import sys
 import json
 import time
 import hmac
 import hashlib
-import secrets
 import http.server
 import urllib.request
 import urllib.error
@@ -28,15 +28,30 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 
 # --- Config ---
+# Secrets come from the environment only — no literal fallbacks, no
+# per-start random keys. Fail closed at startup if either is missing.
+_REQUIRED_ENV = ("BOOKSHELF_ADMIN_PW", "BOOKSHELF_SECRET")
+_missing = [name for name in _REQUIRED_ENV if not os.environ.get(name, "").strip()]
+if _missing:
+    for name in _missing:
+        print(f"ERROR: {name} must be set", flush=True)
+    sys.exit(1)
+
 PORT = int(os.environ.get("BOOKSHELF_PORT", "8770"))
 DATA_DIR = os.path.expanduser("~/repos/books/data")
 COVERS_DIR = os.path.expanduser("~/repos/books/covers")
-SECRET = os.environ.get("BOOKSHELF_SECRET", secrets.token_hex(32))
+SECRET = os.environ["BOOKSHELF_SECRET"]
 COOKIE_NAME = "bookshelf_auth"
-COOKIE_MAX_AGE = 10 * 365 * 24 * 3600  # 10 years
+TOKEN_TTL = 30 * 24 * 3600  # 30 days
+COOKIE_MAX_AGE = TOKEN_TTL
 
-# Admin password — stored as env var (plaintext for simplicity, behind reverse proxy)
-ADMIN_PASSWORD = os.environ.get("BOOKSHELF_ADMIN_PW", "Kr4t0mGuy!*trombone")
+# Book ids are slugs; anything else is rejected before it can reach a path
+# or a lookup (defends against ../ traversal in /api/covers/<id>).
+BOOK_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
+
+# Admin password — env var only (also the private-shelf encryption passphrase;
+# it lives outside the repo and must never be committed or defaulted).
+ADMIN_PASSWORD = os.environ["BOOKSHELF_ADMIN_PW"]
 
 # CORS — allow Vercel frontend
 ALLOWED_ORIGINS = [
@@ -59,7 +74,12 @@ def verify_token(token: str) -> bool:
             return False
         ts_str, sig = parts
         expected_sig = sign_token(ts_str)
-        return hmac.compare_digest(sig, expected_sig)
+        if not hmac.compare_digest(sig, expected_sig):
+            return False
+        ts = int(ts_str)
+        if ts <= 0 or time.time() - ts > TOKEN_TTL:
+            return False
+        return True
     except Exception:
         return False
 
@@ -172,6 +192,9 @@ class BookShelfHandler(http.server.BaseHTTPRequestHandler):
         # --- /api/books/:id ---
         if path.startswith("/api/books/"):
             book_id = path.split("/api/books/")[1].split("?")[0]
+            if not BOOK_ID_RE.fullmatch(book_id):
+                self._send_json({"error": "Invalid book id"}, 400)
+                return
             authed = self._is_authenticated()
             book = get_book_by_id(book_id, include_private=authed)
             if not book:
@@ -189,6 +212,9 @@ class BookShelfHandler(http.server.BaseHTTPRequestHandler):
         # --- /api/covers/:id ---
         if path.startswith("/api/covers/"):
             book_id = path.split("/api/covers/")[1].split("?")[0]
+            if not BOOK_ID_RE.fullmatch(book_id):
+                self._send_json({"error": "Invalid book id"}, 400)
+                return
             # Try to find cover file
             for ext in [".jpg", ".png", ".webp", ".gif"]:
                 cover_path = os.path.join(COVERS_DIR, f"{book_id}{ext}")

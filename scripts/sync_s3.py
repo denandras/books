@@ -35,9 +35,9 @@ LOCAL_BASE = os.path.expanduser("~/repos/books")
 S3_BUCKET = "tb1"
 S3_PREFIX = "documents/009 Egyéb/Books/"
 
-# Credentials from ~/.mc/config.json (tb1 alias)
+# Credentials are read from ~/.mc/config.json (tb1 alias) — see _load_mc_alias().
 S3_ENDPOINT = "http://127.0.0.1:9010"
-S3_ACCESS_KEY = "tb160cd7086"
+MC_CONFIG_ALIAS = "tb1"
 
 # MinIO data directory — files here block S3 writes to same key (AccessDenied)
 MINIO_DATA_DIR = "/mnt/tb1/tb1-data"
@@ -66,22 +66,44 @@ import json
 log = logging.getLogger("sync_s3")
 
 
-def _get_secret():
-    """Read secret key from ~/.mc/config.json."""
-    import json
-    with open(os.path.expanduser("~/.mc/config.json")) as f:
-        cfg = json.load(f)
-    return cfg["aliases"]["tb1"]["secretKey"]
+def _load_mc_alias(alias=MC_CONFIG_ALIAS):
+    """Read the mc alias block (accessKey + secretKey) from ~/.mc/config.json."""
+    cfg_path = os.path.expanduser("~/.mc/config.json")
+    try:
+        with open(cfg_path) as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        raise RuntimeError(f"mc config not found: {cfg_path}") from None
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"Cannot read mc config {cfg_path}: {e}") from None
+    entry = (cfg.get("aliases") or {}).get(alias)
+    if not isinstance(entry, dict):
+        raise RuntimeError(
+            f"mc alias '{alias}' is missing from {cfg_path}; "
+            f"configure it with `mc alias set {alias} ...`"
+        )
+    for field in ("accessKey", "secretKey"):
+        if not entry.get(field):
+            raise RuntimeError(f"mc alias '{alias}' has no {field} in {cfg_path}")
+    return entry
 
 
-S3_SECRET_KEY = _get_secret()
+def _get_credentials():
+    entry = _load_mc_alias()
+    return entry["accessKey"], entry["secretKey"]
+
+
+S3_ACCESS_KEY, S3_SECRET_KEY = _get_credentials()
 # Files to sync at repo root level
 ROOT_FILES = ["index.html", "books.json"]
 # Deployable artifact from data/ — ciphertext only, useless without the password.
 # (data/books-private.json itself stays local-only.)
 DATA_FILES = ["books-private.json.enc"]
-# Directories to sync recursively
-SYNC_DIRS = ["covers", "assets"]
+# Directories to sync recursively. Covers are handled separately
+# (see load_published_covers): only artwork referenced by published books is
+# published, so unpublished covers never reach S3.
+SYNC_DIRS = ["assets"]
+COVERS_DIR = "covers"
 # File patterns to exclude
 EXCLUDE_PATTERNS = {".gitignore", ".gitignore.local", ".DS_Store"}
 
@@ -116,6 +138,49 @@ def normalize_s3_key(key):
     key = unicodedata.normalize("NFC", key)
     key = re.sub(r"[^\x00-\x7F]", "_", key)
     return key
+
+
+def load_published_covers(local_base):
+    """Return cover paths referenced by published books in books.json.
+
+    Reads the same published books.json that gets uploaded, so only artwork
+    belonging to published entries is synced. Returns None when books.json is
+    missing or unreadable so the caller can fail closed (never prune covers it
+    cannot verify).
+    """
+    books_path = os.path.join(local_base, "books.json")
+    try:
+        with open(books_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        log.error("Cannot read %s: %s", books_path, e)
+        return None
+    if isinstance(data, dict):
+        entries = data.get("books") or []
+    elif isinstance(data, list):
+        entries = data
+    else:
+        log.error("Unexpected books.json structure in %s", books_path)
+        return None
+    covers = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("published") is False:
+            continue
+        cover = entry.get("cover")
+        if not isinstance(cover, str) or not cover:
+            continue
+        rel_path = cover.replace("\\", "/")
+        norm = os.path.normpath(rel_path).replace(os.sep, "/")
+        prefix = COVERS_DIR + "/"
+        if (
+            norm != rel_path
+            or not norm.startswith(prefix)
+            or norm.startswith(prefix + "private/")
+        ):
+            log.warning("Ignoring cover path outside %s/: %r", COVERS_DIR, cover)
+            continue
+        covers.add(norm)
+    return covers
 
 
 def is_in_minio_data_dir(local_path):
@@ -362,6 +427,43 @@ def sync_to_s3(local_base, dry_run=False):
                     uploaded_keys.add(s3_key)
                 else:
                     errors += 1
+
+    # Sync only covers referenced by published books. Unpublished cover
+    # artwork stays local; any remote copy is pruned by the stale cleanup.
+    published_covers = load_published_covers(local_base)
+    if published_covers is None:
+        # Fail closed: no cover sync and no cover pruning without the list.
+        errors += 1
+        if not dry_run:
+            protected = {
+                k for k in existing_keys
+                if k.startswith(s3_prefix + COVERS_DIR + "/")
+            }
+            uploaded_keys |= protected
+            log.error(
+                "Published cover list unavailable — preserving %d remote covers",
+                len(protected),
+            )
+    else:
+        for rel_path in sorted(published_covers):
+            fpath = os.path.join(local_base, *rel_path.split("/"))
+            s3_key = s3_prefix + rel_path
+            if not os.path.isfile(fpath):
+                log.warning(
+                    "Published cover missing locally: %s — keeping remote object if present",
+                    rel_path,
+                )
+                uploaded_keys.add(s3_key)  # protect any remote copy from pruning
+                errors += 1
+                continue
+            print(f"  {rel_path} -> {s3_key}")
+            if upload_file(s3, fpath, s3_key, dry_run):
+                uploaded += 1
+                uploaded_keys.add(s3_key)
+            else:
+                # Never prune a published cover just because its upload failed.
+                uploaded_keys.add(s3_key)
+                errors += 1
 
     # Delete stale objects (not in current upload set)
     if not dry_run and existing_keys:

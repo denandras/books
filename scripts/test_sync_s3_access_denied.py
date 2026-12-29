@@ -29,14 +29,14 @@ from botocore.exceptions import (
 )
 
 # ─── Module loading ──────────────────────────────────────────────
-# sync_s3.py calls _get_secret() at import time to read ~/.mc/config.json.
+# sync_s3.py calls _get_credentials() at import time to read ~/.mc/config.json.
 # We must mock that before importing the module.
 
 _MOCK_CONFIG = {
     "aliases": {
         "tb1": {
             "url": "http://127.0.0.1:9010",
-            "accessKey": "tb160cd7086",
+            "accessKey": "mock-access-key-for-testing",
             "secretKey": "mock-secret-key-for-testing",
             "api": "S3v4",
         }
@@ -45,7 +45,7 @@ _MOCK_CONFIG = {
 
 
 def _load_sync_s3():
-    """Import sync_s3 with mocked _get_secret so it doesn't need real creds."""
+    """Import sync_s3 with mocked mc config so it doesn't need real creds."""
     # We patch open() to return our mock config when reading ~/.mc/config.json
     mock_open = MagicMock(side_effect=lambda f, *a, **kw: tempfile.NamedTemporaryFile(
         mode='w+', suffix='.json', delete=False

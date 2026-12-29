@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Encrypt books-private.json with the admin password → deployable artifact.
 
+The passphrase lives OUTSIDE the repo: pass --pw-file, set the env var, or
+keep it in ~/.hermes/credentials/books_admin_pw (0600). Never commit it, never
+add a literal default here — this script is served in the public repo.
+
 Produces data/books-private.json.enc containing:
 {
   "v": 1,
@@ -19,7 +23,8 @@ Note: Python's "AES-GCM" ciphertext = IV||ciphertext||tag. To match
 WebCrypto (which wants ciphertext||tag separately), this script strips the
 16-byte tag from the end and stores ct = ciphertext-without-tag, iv = 12B.
 
-Usage:  python3 encrypt_private.py [--pw-env BOOKSHELF_ADMIN_PW]
+Usage:  python3 encrypt_private.py [--pw-file FILE | --pw-env BOOKSHELF_ADMIN_PW]
+        (no passphrase default: supply one outside the repo)
 """
 
 import argparse
