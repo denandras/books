@@ -1,0 +1,25 @@
+# Deploy surface for books.denandras.cloud
+# The site is a static root: index.html, favicon.ico, assets/, vercel.json.
+# Everything else stays in the repo for the owner but is NOT uploaded.
+
+# Local tools and data (never publish)
+scripts/
+data/
+*.local
+.backups/
+.security-audit/
+
+# Content is served from S3 (tb1/documents/009 Egyéb/Books/), not from the site root
+books.json
+covers/
+
+# Repo / tooling / docs
+.vercel/
+.gitignore
+.gitignore.local
+__pycache__/
+*.pyc
+.pytest_cache/
+PROMPT.md
+README.md
+LICENSE
